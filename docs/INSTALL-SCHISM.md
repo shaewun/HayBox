@@ -88,6 +88,4 @@ These are the built-in ones. You can change most of them in the **Holds** tab.
 
 **You want your old firmware back.** Hold LT3 while plugging in and copy the old `.uf2` file onto the drive.
 
-Anything else: [open an issue](https://github.com/shaewun/HayBox/issues) and say which firmware you had before.
-
 [firmware]: https://github.com/shaewun/HayBox/releases/download/schism-v1.0/schism-remapper-v1.0.uf2
