@@ -1,5 +1,7 @@
 #include "TUKeyboard.hpp"
 
+#include "UsbLock.hpp"
+
 #include <Adafruit_TinyUSB.h>
 #include <TUCompositeHID.hpp>
 
@@ -84,5 +86,6 @@ void TUKeyboard::sendState() {
     while (!TUCompositeHID::_usb_hid.ready()) {
         tight_loop_contents();
     }
+    UsbLock lock; // Only after the wait above, which needs USB to keep running.
     TUCompositeHID::_usb_hid.sendReport(_report_id, &_report, sizeof(hid_keyboard_report_t));
 }

@@ -11,6 +11,7 @@ class XInputBackend : public CommunicationBackend {
   public:
     XInputBackend(InputState &inputs, InputSource **input_sources, size_t input_source_count);
     CommunicationBackendId BackendId();
+    bool ReadyToSend();
     void SendReport();
 
   private:

@@ -33,6 +33,13 @@ class ControllerMode : public InputMode {
   private:
     virtual void UpdateDigitalOutputs(const InputState &inputs, OutputState &outputs) = 0;
     virtual void UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) = 0;
+
+    /**
+     * @brief Called between UpdateDigitalOutputs() and UpdateAnalogOutputs(). A mode where some
+     * buttons can act as the D-pad sets those directions here, and releases the buttons that the
+     * sticks must not see.
+     */
+    virtual void HandleDpadButtons(InputState &inputs, OutputState &outputs);
 };
 
 #endif

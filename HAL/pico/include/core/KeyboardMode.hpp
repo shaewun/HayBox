@@ -13,6 +13,7 @@ class KeyboardMode : public InputMode {
     KeyboardMode();
     ~KeyboardMode();
     void SendReport(const InputState &inputs);
+    void ReleaseAllKeys();
 
     void UpdateOutputs(const InputState &inputs, OutputState &outputs) {}
 

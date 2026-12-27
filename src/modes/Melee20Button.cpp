@@ -1,5 +1,7 @@
 #include "modes/Melee20Button.hpp"
 
+#include "modes/dpad_buttons.hpp"
+
 #define ANALOG_STICK_MIN 48
 #define ANALOG_STICK_NEUTRAL 128
 #define ANALOG_STICK_MAX 208
@@ -44,6 +46,10 @@ void Melee20Button::UpdateDigitalOutputs(const InputState &inputs, OutputState &
         outputs.dpadLeft = true;
     if (inputs.mb2)
         outputs.dpadRight = true;
+}
+
+void Melee20Button::HandleDpadButtons(InputState &inputs, OutputState &outputs) {
+    dpad_buttons::handle(inputs, outputs);
 }
 
 void Melee20Button::UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) {

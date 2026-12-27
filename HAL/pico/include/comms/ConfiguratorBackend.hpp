@@ -18,12 +18,16 @@
 #ifndef _COMMS_CONFIGURATORBACKEND_HPP
 #define _COMMS_CONFIGURATORBACKEND_HPP
 
-#include "cobs/Print.h"
-#include "cobs/Stream.h"
 #include "core/CommunicationBackend.hpp"
+#include "core/ConfigManager.hpp"
+#include "link/SerialLink.hpp"
+#include "link/UsbSerialPort.hpp"
 
 #include <config.pb.h>
 
+/**
+ * @brief Runs only the remapper link, without a game mode or controller reports.
+ */
 class ConfiguratorBackend : public CommunicationBackend {
   public:
     ConfiguratorBackend(
@@ -31,25 +35,15 @@ class ConfiguratorBackend : public CommunicationBackend {
         InputSource **input_sources,
         size_t input_source_count,
         Config &config,
-        Stream &stream
+        const Config &default_config
     );
     CommunicationBackendId BackendId();
     void SendReport();
 
   private:
-    size_t ReadPacket(uint8_t *buffer, size_t max_len);
-    int ReadByte();
-    void SkipToNextPacket();
-    bool WritePacket(Command command_id, uint8_t *buffer, size_t len);
-    bool HandleUnknownCommand(Command command);
-    bool HandleGetDeviceInfo();
-    bool HandleGetConfig();
-    bool HandleSetConfig();
-
-    packetio::COBSStream _in;
-    packetio::COBSPrint _out;
-    Stream &_base_stream;
-    Config &_config;
+    UsbSerialPort _port;
+    ConfigManager _config_manager;
+    SerialLink _link;
 };
 
 #endif

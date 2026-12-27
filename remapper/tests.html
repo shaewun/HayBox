@@ -1,0 +1,2081 @@
+<!doctype html>
+<!-- Tests for index.html. Open this file in Chrome or Edge, with index.html beside it.
+     It loads index.html in a frame, takes that page's own source, and tests exactly that code:
+     the Core script on its own, then the whole page by clicking through it. No real port is ever opened. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Remapper tests</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 "Segoe UI", system-ui, sans-serif; margin: 0 auto; max-width: 900px; padding: 20px 16px 60px; }
+h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 24px 0 6px; }
+#sum { font-size: 18px; font-weight: 600; }
+#sum.bad, .bad { color: light-dark(#a8201a, #ff9a93); } #sum.good { color: light-dark(#17683a, #8fe0ad); }
+ul { margin: 0; padding: 0; list-style: none; } li { padding: 2px 0; }
+li::before { content: "pass  "; font: 13px Consolas, monospace; color: light-dark(#17683a, #8fe0ad); }
+li.bad::before { content: "FAIL  "; color: inherit; } pre { white-space: pre-wrap; margin: 2px 0 8px 48px; font-size: 13px; }
+iframe { width: 1200px; height: 900px; border: 0; position: absolute; left: -5000px; top: 0; }
+</style>
+</head>
+<body>
+<h1>Remapper tests</h1>
+<p id="sum" role="status">Loading index.html…</p>
+<div id="out"></div>
+<script>
+'use strict';
+const groups = [];
+const group = (name, define) => { const tests = []; groups.push({ name, tests }); define((title, run) => tests.push({ title, run })); };
+
+/* --- checks --- */
+const show = v => v instanceof Uint8Array ? hex(v) : typeof v === 'string' ? JSON.stringify(v) : JSON.stringify(v, (k, x) => x instanceof Uint8Array ? hex(x) : x);
+const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join(' ');
+const unhex = text => Uint8Array.from(text.split(/\s+/).filter(Boolean), x => parseInt(x, 16));
+function same(got, want, what = '') { if (show(got) !== show(want)) throw new Error(`${what ? what + ': ' : ''}got ${show(got)}, wanted ${show(want)}`); }
+function yes(value, what) { if (!value) throw new Error(`expected: ${what}`); }
+function throws(run, pattern) { try { run(); } catch (e) { if (pattern.test(e.message)) return; throw new Error(`wrong error: ${e.message}`); } throw new Error('expected an error'); }
+async function until(check, what, ms = 4000) {
+  const end = performance.now() + ms;
+  for (;;) { const v = check(); if (v) return v; if (performance.now() > end) throw new Error(`timed out waiting for: ${what}`); await new Promise(r => setTimeout(r, 10)); }
+}
+
+/* Every test is defined once the real source has arrived. C is Core; source is the whole of index.html. */
+function define(C, source) {
+  const { BTN, CMD, MODE, SOCD } = C;
+  const enc = C.encode, dec = C.decode;
+  const melee = () => C.builtInConfig().game_mode_configs[0];
+  /** Deterministic noise. */
+  const noise = seed => () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) / 0x1000000; };
+  const VIEWER = '000100000000000000000001\n';
+
+  /* A setup with something in every corner, plus fields no current firmware has. */
+  function fullConfig() {
+    const c = C.builtInConfig();
+    c.game_mode_configs[0].name = 'Mêlée ✦';
+    c.game_mode_configs[0].rgb_config = 1;
+    c.game_mode_configs[0].button_remapping = [{ physical_button: BTN.MB2, activates: BTN.MB3 }, { physical_button: BTN.LT3, activates: 0 }];
+    c.game_mode_configs[0]._unknown = [unhex('9a 06 03 01 02 03')];                 // field 99, 3 bytes
+    c.game_mode_configs[0].socd_pairs[1]._unknown = [unhex('78 96 01')];             // field 15, varint
+    c.game_mode_configs.push({ ...C.emptyMessage('GameModeConfig'), mode_id: MODE.CUSTOM, custom_mode_config: 1, activation_binding: [BTN.LT2, BTN.MB1] });
+    c.custom_modes = [{ id: 7, digital_button_mappings: [41, 17, 0, 22], stick_direction_mappings: [20, 2, 3, 1, 44, 42, 43, 45],
+      analog_trigger_mappings: [{ button: 23, trigger: 2, value: 49 }],
+      modifiers: [{ buttons: [33, 34], axis: 1, multiplier: Math.fround(0.6625), combination_mode: 1 }, { buttons: [33], axis: 2, multiplier: -0.5, combination_mode: 2 }],
+      stick_range: 80, button_combo_mappings: [{ buttons: [33, 34, 44], digital_output: 13 }] }];
+    c.rgb_configs = [{ button_colors: [{ button: 1, color: 0xff8800 }, { button: 49, color: 0xffffffff }], default_color: 0x102030, animation: 3, speed: 9 }];
+    c.rgb_brightness = 200;
+    c.melee_options = { crouch_walk_os: 1, disable_ledgedash_socd_override: 1, custom_airdodge: { x: 60, y: 0 } };
+    c.communication_backend_configs[0].secondary_backends = [1, 2];
+    c._unknown = [unhex('fd 07 01 02 03 04'), unhex('f9 07 01 02 03 04 05 06 07 08')]; // field 127 as 4 and 8 bytes
+    return c;
+  }
+
+  /* A setup saved by schism-RCFW-1.3.0. The raw Config, 463 bytes. */
+  const REAL_SETUP = Uint8Array.from(atob('CicIARoGCAMQARgDGgYIAhAUGAMaBggrEC0YAxoGCCoQLBgDKgMhMQQKJwgCGgYIAxABGAMaBggCEBQYAxoGCCsQLRgDGgYIKhAsGAMqAyExAwonCAMa'
+    + 'BggDEAEYAhoGCAIQFBgCGgYIKxAtGAIaBggqECwYAioDITECCh0IBBoGCAMQARgBGgYIAhAhGAEiBAgsECEqAyExAQonCAUaBggDEAEYAxoGCAIQFBgD'
+    + 'GgYIKxAtGAMaBggqECwYAyoDITERCicICBoGCAMQARgDGgYIAhAUGAMaBggrEC0YAxoGCCoQLBgDKgMhMRUKGQgGGgYIAxABGAIaBgghECwYAioDIjEE'
+    + 'OAESBAgCEAESBwgBEAEaARMSBwgHEAMaARISBAgDEAESBAgEEAESBwgFEAEaASESBwgGEAEaASISBQgIGgExIoQBEgQIBBAEEgQIAxAFEgQIAhAGEgQI'
+    + 'ARAHEgQIIRAIEgQIIhAJEgQIMxAKEgQIMRALEgQIMhAMEgQIFRANEgQIFhAOEgQIFxAPEgQIGBAQEgQIERAREgQIEhASEgQIExATEgQIFBAUEgQILBAV'
+    + 'EgQIKxAWEgQILRAXEgQIKRAYEgQIKhAZMAE4AQ=='), c => c.charCodeAt(0));
+
+  group('Contract test vectors', test => {
+    const vectors = [['GET_DEVICE_INFO', '01', '02 01 00'], ['GET_LINK_INFO', '40', '02 40 00'],
+      ['LINK_INFO', '41 01 02 02 01 00 40', '06 41 01 02 02 01 02 40 00'], ['ACTIVATE_PROFILE 3', '46 03', '03 46 03 00']];
+    for (const [name, plain, wire] of vectors) {
+      test(`${name} both ways`, () => {
+        same(C.cobsEncode(unhex(plain)), unhex(wire));
+        same(C.cobsDecode(unhex(wire).slice(0, -1)), unhex(plain));
+      });
+    }
+    test('LINK_INFO reads as version 1, saved, XInput, profile 1, 16384 bytes', () =>
+      same(C.parseLinkInfo(unhex('01 02 02 01 00 40')), { version: 1, previewing: false, hasSaved: true, drive: false, backend: 2, profile: 1, maxBytes: 16384 }));
+    for (const [name, remap, bytes] of [['Physical RF1 drives logical RT1', { physical_button: BTN.RF1, activates: BTN.RT1 }, '08 11 10 29'],
+      ['Physical LT3 turned off', { physical_button: BTN.LT3, activates: 0 }, '08 23']]) {
+      test(name, () => { same(enc('ButtonRemap', remap), unhex(bytes)); same(dec('ButtonRemap', unhex(bytes)), remap); });
+    }
+    test('Button IDs match the protocol', () => same(['LF1', 'LF4', 'RF1', 'RF8', 'LT1', 'LT3', 'RT1', 'RT5', 'MB1', 'MB7', 'MB12'].map(n => BTN[n]), [1, 4, 17, 24, 33, 35, 41, 45, 49, 55, 60]));
+    test('INPUTS puts every field where the protocol says', () => {
+      const p = new Uint8Array(28);
+      p.set([1, 0, 0, 0, 1, 0, 1, 0], 0);          // physical LF1, LT1, MB1
+      p.set([0, 0, 1, 0, 0, 1, 0, 0], 8);          // logical RF1, RT1
+      p.set([1, 0x80, 2, 0], 16);                  // A, D-pad Right, R3
+      p.set([48, 128, 208, 1, 140, 94, 3, 255], 20);
+      const got = C.parseInputs(p);
+      same(C.idsInMask(got.physical).map(i => C.BUTTON_NAME[i]), ['LF1', 'LT1', 'MB1']);
+      same(C.idsInMask(got.logical).map(i => C.BUTTON_NAME[i]), ['RF1', 'RT1']);
+      same([got.digital, got.lx, got.ly, got.rx, got.ry, got.lt, got.rt, got.profile, got.counter], [0x28001, 48, 128, 208, 1, 140, 94, 3, 255]);
+    });
+    test('Stick values in Melee\'s scale: 80 steps are 1.0, up and right are positive', () => {
+      same([48, 128, 208, 184, 127, 129].map(C.meleeStick), ['-1.0000', '0.0000', '1.0000', '0.7000', '-0.0125', '0.0125']);
+    });
+    test('Stick values as XInput sends them, for every raw value', () => {
+      same([48, 128, 208, 0, 255].map(C.xinputStick), [-20432, 128, 20688, -32768, 32767]);
+      for (let raw = 0; raw < 256; raw++) same(C.xinputStick(raw), Number(BigInt(raw - 128) * 65535n / 255n + 128n), `raw ${raw}, in whole numbers like the firmware`);
+    });
+    test('Every build for the Schism is a Schism by name, and nothing else is', () => {
+      for (const name of ['schism', 'schism_custom', 'schism_']) same([name, C.isSchismName(name)], [name, true]);
+      for (const name of ['pico', 'schisms', 'schismatic', 'my_schism', 'Schism', 'pico_schism_', '', undefined]) same([name, C.isSchismName(name)], [name, false]);
+    });
+  });
+
+  group('Packets', test => {
+    test('Any data survives COBS, at every length around the 254 byte block', () => {
+      const random = noise(7);
+      for (const length of [0, 1, 2, 252, 253, 254, 255, 256, 507, 508, 509, 510, 3000]) {
+        for (const zeros of [0, 0.02, 0.5, 1]) {
+          const data = Uint8Array.from({ length }, () => random() < zeros ? 0 : 1 + Math.floor(random() * 255));
+          const wire = C.cobsEncode(data);
+          yes(wire.indexOf(0) === wire.length - 1, `one zero, at the end (length ${length})`);
+          same(C.cobsDecode(wire.slice(0, -1)), data);
+        }
+      }
+    });
+    test('A full block ending with the spare 01 other encoders add still decodes', () => {
+      const data = Uint8Array.from({ length: 254 }, () => 9);
+      same(C.cobsDecode(Uint8Array.from([255, ...data, 1])), data);
+    });
+    test('Broken frames are refused', () => { same(C.cobsDecode(unhex('05 01 02')), null); same(C.cobsDecode(unhex('02 01 00')), null); });
+    test('Packets split anywhere, one byte at a time, come out whole', () => {
+      const reader = new C.FrameReader(), out = [];
+      const wire = [...C.packet(CMD.SUCCESS), 0, 0, ...C.packet(CMD.ERROR, unhex('41 00 42')), ...C.packet(CMD.INPUTS, new Uint8Array(28))];
+      for (const byte of wire) out.push(...reader.push(Uint8Array.of(byte)));
+      same(out.map(f => C.cobsDecode(f)).map(d => [d[0], d.length]), [[6, 1], [5, 4], [0x43, 29]]);
+    });
+    test('Endless text with no zero in it does not fill memory', () => {
+      const reader = new C.FrameReader(1000), text = new TextEncoder().encode(VIEWER);
+      for (let i = 0; i < 5000; i++) reader.push(text);
+      yes(reader.parts.reduce((n, p) => n + p.length, 0) <= 1000, 'nothing hoarded');
+      same(reader.push(Uint8Array.of(0)).length, 0);
+      same(reader.push(C.packet(CMD.SUCCESS)).map(f => C.cobsDecode(f)), [Uint8Array.of(6)]);
+    });
+    test('No run of viewer text can pass for a reply', () => {
+      const random = noise(3), replies = new Set([2, 4, 5, 6, 0x41, 0x43, 0x48]);
+      for (let i = 0; i < 20000; i++) {
+        let text = '';
+        for (let j = 0, n = 1 + random() * 160; j < n; j++) text += j % 25 === 24 ? '\n' : random() < 0.5 ? '0' : '1';
+        const data = C.cobsDecode(new TextEncoder().encode(text));
+        if (data?.length) yes(!replies.has(data[0]), `text not read as command ${data[0]}`);
+      }
+    });
+  });
+
+  group('Protobuf', test => {
+    test('A setup with everything in it comes back byte for byte, unknown fields included', () => {
+      const bytes = enc('Config', fullConfig());
+      same(enc('Config', dec('Config', bytes)), bytes);
+      same(dec('Config', bytes), fullConfig());
+    });
+    test('Changing one remap changes nothing else', () => {
+      const before = dec('Config', enc('Config', fullConfig())), after = C.clone(before);
+      C.assign(after.game_mode_configs[0], BTN.RF1, C.actionNamed(MODE.MELEE, 'A'));
+      const back = dec('Config', enc('Config', after));
+      same(back.game_mode_configs[0].button_remapping.at(-1), { physical_button: BTN.RF1, activates: BTN.RT1 });
+      back.game_mode_configs[0].button_remapping.pop();
+      same(enc('Config', back), enc('Config', before));
+    });
+    test('Known bytes for a small setup', () => {
+      const c = { ...C.emptyMessage('Config'), default_backend_config: 1, rgb_brightness: 300,
+        game_mode_configs: [{ ...C.emptyMessage('GameModeConfig'), mode_id: 1, name: 'AB', activation_binding: [33, 49, 4],
+          socd_pairs: [{ button_dir1: 3, button_dir2: 1, socd_type: 3 }], button_remapping: [{ physical_button: 35, activates: 0 }] }],
+        project_m_options: { ...C.emptyMessage('ProjectMOptions'), true_z_press: 1 } };
+      same(enc('Config', c), unhex('0a 17 08 01 12 02 41 42 1a 06 08 03 10 01 18 03 22 02 08 23 2a 03 21 31 04 30 01 40 ac 02 52 02 08 01'));
+    });
+    test('Floats keep their exact bits', () => same(enc('AnalogModifier', { buttons: [], axis: 0, multiplier: 1.5, combination_mode: 0 }), unhex('1d 00 00 c0 3f')));
+    test('Lists written one item at a time are read too', () => same(dec('GameModeConfig', unhex('28 21 28 31')).activation_binding, [33, 49]));
+    test('An empty options block is still there afterwards', () => {
+      same(enc('Config', dec('Config', unhex('4a 00'))), unhex('4a 00'));
+      same(enc('Config', dec('Config', new Uint8Array(0))), new Uint8Array(0));
+    });
+    test('A profile name that is not valid text is kept as it was', () => same(enc('GameModeConfig', dec('GameModeConfig', unhex('12 02 ff fe'))), unhex('12 02 ff fe')));
+    test('Cut-off data is an error at every length, never a partial setup', () => {
+      const bytes = enc('GameModeConfig', { ...melee(), name: 'long name here' });
+      const wrapped = enc('Config', { ...C.emptyMessage('Config'), game_mode_configs: [dec('GameModeConfig', bytes)] });
+      for (let n = 1; n < wrapped.length; n++) throws(() => dec('Config', wrapped.slice(0, n)), /too early/);
+    });
+    test('Nonsense is an error', () => { throws(() => dec('Config', unhex('0b 01')), /cannot read/); throws(() => dec('Config', unhex('00 01')), /cannot read/); throws(() => dec('Config', unhex('30 ff ff ff ff ff ff ff ff ff ff 01')), /broken number/); });
+    test('The built-in setup is one the firmware accepts', () => { same(C.configProblem(C.builtInConfig()), ''); same(C.configProblem(fullConfig()), ''); });
+  });
+
+  group('Remapping', test => {
+    const does = (p, name) => C.actionOn(p, BTN[name])?.name ?? null;
+    const act = (name, mode = MODE.MELEE) => C.actionNamed(mode, name);
+    test('With no remap a button drives its own ID', () => { const p = melee(); same(does(p, 'RT1'), 'A'); same(does(p, 'LT3'), 'D-pad layer'); });
+    test('The first entry for a button wins', () => {
+      const p = melee();
+      p.button_remapping = [{ physical_button: BTN.RF1, activates: BTN.RT1 }, { physical_button: BTN.RF1, activates: BTN.RF2 }];
+      same(does(p, 'RF1'), 'A');
+      C.setLogical(p, BTN.RF1, BTN.RF1);
+      same(p.button_remapping, [], 'going back to standard clears both');
+    });
+    test('One button never does two things, and two buttons may share one', () => {
+      const p = melee();
+      C.assign(p, BTN.RF1, act('A')); C.assign(p, BTN.RF1, act('Z')); C.assign(p, BTN.RF2, act('Z'));
+      same(p.button_remapping, [{ physical_button: BTN.RF1, activates: BTN.RF3 }, { physical_button: BTN.RF2, activates: BTN.RF3 }]);
+      same(C.holdersOf(p, act('Z'), C.SCHISM_IDS).sort(), [BTN.RF1, BTN.RF2, BTN.RF3].sort());
+    });
+    test('Swapping trades both actions, and swapping back leaves no trace', () => {
+      const p = melee();
+      C.swap(p, BTN.RF3, BTN.RT1, act('A'));
+      same([does(p, 'RF3'), does(p, 'RT1')], ['A', 'Z']);
+      C.swap(p, BTN.RF3, BTN.RT1, act('Z'));
+      same(p.button_remapping, []);
+    });
+    test('Swapping with a button that was off moves the action', () => {
+      const p = melee();
+      C.setLogical(p, BTN.LT3, C.OFF);
+      C.swap(p, BTN.LT3, BTN.RT1, act('A'));
+      same([does(p, 'LT3'), does(p, 'RT1')], ['A', null]);
+      same(C.logicalOf(p, BTN.RT1), C.OFF);
+    });
+    test('A button that already does an action natively gets no entry', () => {
+      const p = C.builtInConfig().game_mode_configs[2]; // Ultimate reads R from RF3 and RF8
+      C.setLogical(p, BTN.RF8, C.OFF);
+      C.assign(p, BTN.RF8, act('R', MODE.ULTIMATE));
+      same(p.button_remapping, []);
+      same(C.holdersOf(p, act('R', MODE.ULTIMATE), C.SCHISM_IDS).length, 2);
+    });
+    test('Action names follow the protocol table', () => {
+      const names = 'LF3 LF1 LF2 RF4 RT3 RT5 RT2 RT4 RT1 RF1 RF2 RF6 RF3 LF4 RF5 RF7 RF8 MB1 MB2 MB3 LT1 LT2 LT3 MB4 MB5 MB6 MB7'.split(' ');
+      const row = mode => names.map(n => C.actionOfLogical(mode, BTN[n])?.name ?? '-').join('|');
+      const start = 'Left|Right|Down|Up|C-Left|C-Right|C-Down|C-Up|A|B|X|Y|', end = '|Mod X|Mod Y|D-pad layer|D-pad Up|D-pad Down|D-pad Left|D-pad Right';
+      same(row(MODE.MELEE), `${start}Z|L|R|Light shield|Mid shield|Start|D-pad Right|D-pad Left${end}`);
+      same(row(MODE.PROJECT_M), `${start}Z|L|R|Light shield|D-pad Up|Start|D-pad Right|D-pad Left${end}`);
+      same(row(MODE.ULTIMATE), `${start}R|ZL|ZR|L|R|Start|Home|Select${end}`);
+      same(row(MODE.RIVALS), `${start}R1|L2|R2|L3|R3|Start|Home|Select${end}`);
+      same(row(MODE.RIVALS_2), `${start}R1|L2|R2|L3|L1|Start|Home|Select${end}`);
+      same(row(MODE.FGC), 'D-pad Left|D-pad Right|D-pad Down|L2|Select|-|Home|-|R3|A|B|Y|R2|-|X|R1|L1|Start|-|-|D-pad Up|L3|-|-|-|-|-');
+    });
+    test('Older firmware is never offered actions it ignores', () => {
+      const names = C.actionsFor(MODE.MELEE, false).map(a => a.name);
+      yes(!names.includes('D-pad layer') && !names.includes('D-pad Up') && names.includes('D-pad Left'), 'only what stock HayBox reads');
+      same(C.actionOn(melee(), BTN.LT3, false), null);
+    });
+    test('Losing an action the game needs is reported', () => {
+      const p = melee();
+      same(C.missingActions(p, C.SCHISM_IDS), []);
+      C.setLogical(p, BTN.MB1, C.OFF);
+      C.setLogical(p, BTN.RF2, BTN.RT1);
+      same(C.missingActions(p, C.SCHISM_IDS).map(m => m.text), ['No button does Start.'], 'Y can still jump');
+      C.setLogical(p, BTN.RF6, C.OFF);
+      same(C.missingActions(p, C.SCHISM_IDS).map(m => m.text), ['No button does Start.', 'No button does X or Y.']);
+    });
+    test('No built-in profile is missing anything on a Schism', () => { for (const p of C.builtInConfig().game_mode_configs) same(C.missingActions(p, C.SCHISM_IDS), [], C.MODE_NAME[p.mode_id]); });
+    test('The standard fighting game layout is what it should be', () => { // test_profiles.cpp checks the firmware's copy
+      const p = C.builtInConfig().game_mode_configs[3], does = n => C.actionOn(p, BTN[n])?.name ?? (C.logicalOf(p, BTN[n]) === C.OFF ? 'Off' : 'None');
+      const layout = { LF4: 'None', LF3: 'D-pad Left', LF2: 'D-pad Down', LF1: 'D-pad Right', LT3: 'Home', MB1: 'Start', LT1: 'D-pad Up', LT2: 'L3',
+        RF5: 'X', RF6: 'Y', RF7: 'R1', RF8: 'L1', RF1: 'A', RF2: 'B', RF3: 'R2', RF4: 'L2', RT4: 'Off', RT5: 'Off', RT3: 'Off', RT1: 'D-pad Up', RT2: 'Select' };
+      same(Object.keys(layout).length, C.SCHISM_IDS.length);
+      same(Object.keys(layout).map(n => [n, does(n)]), Object.entries(layout));
+      same(p.socd_pairs.map(x => [C.actionOfLogical(MODE.FGC, x.button_dir1).name, C.actionOfLogical(MODE.FGC, x.button_dir2).name, x.socd_type]),
+        [['D-pad Left', 'D-pad Right', SOCD.NEUTRAL], ['D-pad Down', 'D-pad Up', SOCD.NEUTRAL]], 'both Up buttons cancel Down, as rules follow the action');
+    });
+    test('The Schism table has 21 different switches', () => { same(new Set(C.SCHISM_IDS).size, 21); yes(C.SCHISM_IDS.every(Boolean), 'every ID is real'); });
+  });
+
+  group('Opposite directions and holds', test => {
+    const pair = [BTN.LF3, BTN.LF1];
+    test('A pair stored the other way round still means the same direction', () => {
+      const p = { ...melee(), socd_pairs: [{ button_dir1: BTN.LF1, button_dir2: BTN.LF3, socd_type: SOCD.FIRST_DIR }] };
+      same(C.socdOf(p, pair).type, SOCD.SECOND_DIR, 'Right wins');
+      C.setSocd(p, pair, SOCD.FIRST_DIR);
+      same(p.socd_pairs, [{ button_dir1: BTN.LF1, button_dir2: BTN.LF3, socd_type: SOCD.SECOND_DIR }]);
+    });
+    test('Changing a rule leaves the other pairs alone', () => { const p = melee(); C.setSocd(p, pair, SOCD.NEUTRAL); same(p.socd_pairs.slice(1), melee().socd_pairs.slice(1)); same(p.socd_pairs[0].socd_type, 1); });
+    test('Remapping Left does not touch its rule or the hold', () => { // rules are logical, holds are physical
+      const p = melee();
+      C.swap(p, BTN.RF8, BTN.LF3, C.actionNamed(MODE.MELEE, 'Left'));
+      same([p.socd_pairs, p.activation_binding], [melee().socd_pairs, melee().activation_binding]);
+    });
+    /** Plays a list like '+L +R -R' and returns what comes out after each step. */
+    const play = (type, moves) => {
+      const down = new Set(), state = {}, entry = { button_dir1: BTN.LF3, button_dir2: BTN.LF1, socd_type: type };
+      return moves.split(' ').map(move => {
+        const id = move[1] === 'L' ? BTN.LF3 : BTN.LF1;
+        if (move[0] === '+') down.add(id); else down.delete(id);
+        let out;
+        for (let poll = 0; poll < 3; poll++) { out = new Set(down); C.applySocd(out, entry, state); } // steady while held
+        return (out.has(BTN.LF3) ? 'L' : '') + (out.has(BTN.LF1) ? 'R' : '') || '-';
+      }).join(' ');
+    };
+    for (const [name, type, want] of [['No rule', 0, 'L LR L LR R'], ['Neutral', 1, 'L - L - R'], ['2IP', 2, 'L R L R R'], ['2IP, no reactivation', 3, 'L R - R R'], ['First wins', 4, 'L L L L R'], ['Second wins', 5, 'L R L R R']]) {
+      test(`Pretend controller, ${name}`, () => same(play(type, '+L +R -R +R -L'), want));
+    }
+    test('A swap hands over a slot this page has no name for, and does not turn it off', () => {
+      const p = melee(); C.setLogical(p, BTN.LT3, BTN.LF8);
+      same(C.actionOn(p, BTN.LT3), null, 'no name for it');
+      C.swap(p, BTN.LT3, BTN.RT1, C.actionNamed(MODE.MELEE, 'A'));
+      same([C.actionOn(p, BTN.LT3).name, C.logicalOf(p, BTN.RT1)], ['A', BTN.LF8]);
+    });
+    test('Clashing profile holds are found, because the firmware flips between them', () => {
+      const c = C.builtInConfig(), problems = i => C.profileHoldProblems(c, i, C.SCHISM_IDS);
+      same(problems(0), []);
+      c.game_mode_configs[1].activation_binding = [...c.game_mode_configs[0].activation_binding].reverse();
+      yes(problems(0).length === 1 && /^Project M has the same hold/.test(problems(0)[0]), problems(0).join());
+      c.game_mode_configs[1].activation_binding = [BTN.LT1, BTN.MB1];
+      yes(/^This includes the whole hold for Project M/.test(problems(0)[0]), problems(0).join());
+      yes(problems(1).some(t => /^The hold for Melee includes all of this one/.test(t)), problems(1).join());
+      c.game_mode_configs[1].activation_binding = [];
+      same(problems(1).length, 1);
+      c.game_mode_configs[1].activation_binding = [BTN.RF8];
+      yes(/One button/.test(problems(1)[0]), 'warns about one button');
+      c.game_mode_configs[1].activation_binding = [BTN.MB2, BTN.LT1];
+      same(problems(1), ['It uses a button this controller does not have.']);
+    });
+    test('Moving an action leaves the button it came from doing nothing', () => {
+      const p = C.builtInConfig().game_mode_configs[0];
+      C.move(p, BTN.RF3, [BTN.RT1], C.actionNamed(MODE.MELEE, 'A'));
+      same([C.actionOn(p, BTN.RF3).name, C.logicalOf(p, BTN.RT1)], ['A', C.OFF]);
+    });
+  });
+
+  group('Presses that overlap, one poll at a time', test => {
+    const polls = (reader, ...held) => held.map(ids => reader.see(new Set(ids)));
+    test('Only the first press counts until everything is let go', () => {
+      same(polls(new C.FirstPress(), [], [5], [5], [5, 9], [9], [], [9], []), [0, 5, 0, 0, 0, 0, 9, 0]);
+    });
+    test('A button already down when the page starts looking is not a press', () => {
+      same(polls(new C.FirstPress(), [5], [5, 6], [6], [], [6]), [0, 0, 0, 0, 6]);
+    });
+    test('A hold is the most buttons that were down at once, however sloppily', () => {
+      const r = new C.HoldRecorder();
+      same(polls(r, [], [1], [1, 2], [1, 2, 3], [2, 3], [3], []), [false, false, false, false, false, false, true]);
+      same(r.best, [1, 2, 3]);
+      same(polls(r, [], [7], []), [false, false, true]);
+      same(r.best, [7], 'the next one starts over');
+    });
+    test('Rolling from one button to the next is not a hold of both', () => {
+      const r = new C.HoldRecorder();
+      polls(r, [], [1], [1, 2], [2], [2, 3], []);
+      same(r.best, [1, 2], 'never three, because three were never down together');
+    });
+    test('Buttons still down from before are not part of a hold', () => {
+      const r = new C.HoldRecorder();
+      same(polls(r, [4], [4, 5], [5], [], [6], []), [false, false, false, false, false, true]);
+      same(r.best, [6]);
+    });
+  });
+
+  group('Profiles: adding, copying and deleting', test => {
+    const add = (c, i, name = 'New') => C.addProfile(c, c.game_mode_configs[i], name);
+    const refuses = (run, pattern) => { let text = ''; try { run(); } catch (e) { text = e.message; } yes(pattern.test(text), `"${text}" should say ${pattern}`); };
+    test('A new profile goes last, has no hold, and moves nothing', () => {
+      const c = C.builtInConfig(), before = JSON.stringify(c.communication_backend_configs);
+      const { source, from } = C.standardProfile(MODE.ULTIMATE);
+      same(C.addProfile(c, source, 'Ult B', from), 7);
+      same([c.game_mode_configs[7].name, c.game_mode_configs[7].mode_id, c.game_mode_configs[7].activation_binding], ['Ult B', MODE.ULTIMATE, []]);
+      same([JSON.stringify(c.communication_backend_configs), C.configProblem(c)], [before, '']);
+      same(dec('Config', enc('Config', c)).game_mode_configs[7].name, 'Ult B', 'after a trip through the controller format');
+    });
+    test('A copied keyboard profile has keys of its own', () => {
+      const c = C.builtInConfig(), i = add(c, 6);
+      same([c.keyboard_modes.length, c.game_mode_configs[i].keyboard_mode_config], [2, 2]);
+      C.setKey(c, i, BTN.LF4, C.keyByCode.Space, C.SCHISM_IDS);
+      same([C.keysOn(c, c.game_mode_configs[i], BTN.LF4), C.keysOn(c, c.game_mode_configs[6], BTN.LF4)], [[44], [225]]);
+    });
+    test('Limits: 10 profiles, 5 keyboard profiles, and at least one', () => {
+      const c = C.builtInConfig();
+      for (let n = 0; n < 3; n++) add(c, 6);
+      same([c.game_mode_configs.length, C.configProblem(c)], [10, '']);
+      refuses(() => add(c, 0), /holds 10 profiles/);
+      const k = C.builtInConfig();
+      k.game_mode_configs.splice(0, 5);
+      for (let n = 0; n < 4; n++) add(k, 1);
+      refuses(() => add(k, 1), /holds 5 keyboard profiles/);
+      same(add(k, 0), 6, 'other profiles still fit');
+      const one = C.builtInConfig();
+      one.game_mode_configs.length = 1;
+      refuses(() => C.removeProfile(one, 0), /at least one/);
+    });
+    test('Names are cut at 17 bytes, never inside a character', () => {
+      const size = text => new TextEncoder().encode(text).length;
+      same(C.fitName('Twelve letters and more'), 'Twelve letters an');
+      same(C.fitName('ééééééééé'), 'éééééééé'); // 2 bytes each, so 8 fit
+      same(C.fitName('👩‍👩‍👧 family'), '', 'an 18 byte emoji is left out whole');
+      same(C.fitName('🎮🎮🎮🎮🎮'), '🎮🎮🎮🎮');
+      const c = C.builtInConfig();
+      c.game_mode_configs[0].name = 'Rivals of Aether!';
+      const next = C.freeName(c, 'Rivals of Aether!');
+      yes(size(next) <= 17 && next.endsWith(' 2'), next);
+      same(C.freeName(c, 'Ultimate'), 'Ultimate 2');
+      c.game_mode_configs[0].name = 'x'.repeat(18);
+      yes(/name that is too long/.test(C.configProblem(c)), 'and the check before sending agrees');
+    });
+    test('Deleting a profile corrects every position', () => {
+      const c = C.builtInConfig();
+      add(c, 6, 'Keys B'); // its keys are table 2
+      c.communication_backend_configs[1].default_mode_config = 7;
+      const gone = C.removeProfile(c, 2); // Ultimate, where the Switch rule starts
+      same(gone.map(r => r.backend_id), [7]);
+      same(c.communication_backend_configs.map(r => r.default_mode_config), [1, 6, 1, 1, 1, 1, 1, 0]);
+      C.removeProfile(c, 5); // the first keyboard profile
+      same([c.keyboard_modes.length, c.game_mode_configs[5].name, c.game_mode_configs[5].keyboard_mode_config], [1, 'Keys B', 1]);
+      same(C.configProblem(c), '');
+    });
+    test('A table two profiles share stays until the last one goes, and colours are left alone', () => {
+      const c = C.builtInConfig();
+      c.game_mode_configs[5] = { ...C.clone(c.game_mode_configs[6]), rgb_config: 1 };
+      c.rgb_configs = [C.emptyMessage('RgbConfig')];
+      C.removeProfile(c, 6);
+      same([c.keyboard_modes.length, c.game_mode_configs[5].keyboard_mode_config, c.game_mode_configs[5].rgb_config, c.rgb_configs.length], [1, 1, 1, 1]);
+    });
+    test('A rule never falls back to a profile it cannot run', () => {
+      const c = C.builtInConfig();
+      c.game_mode_configs = [c.game_mode_configs[0], c.game_mode_configs[6], c.game_mode_configs[2]];
+      for (const r of c.communication_backend_configs) if (r.default_mode_config) r.default_mode_config = 1;
+      C.removeProfile(c, 0);
+      same(c.communication_backend_configs.map(r => r.default_mode_config), [2, 1, 2, 2, 2, 2, 2, 0], 'only DInput may start in the keyboard one');
+    });
+    test('500 random adds and deletes keep every rule and key table with its profile', () => {
+      const c = C.builtInConfig(), random = noise(7);
+      let made = 0;
+      c.game_mode_configs.forEach(p => { p.name = `p${made++}`; });
+      const owner = new Map(); // which profile a table belongs to
+      const mark = () => c.game_mode_configs.forEach(p => { if (p.keyboard_mode_config) owner.set(p.name, c.keyboard_modes[p.keyboard_mode_config - 1]); });
+      mark();
+      for (let step = 0; step < 500; step++) {
+        const names = c.communication_backend_configs.map(r => c.game_mode_configs[r.default_mode_config - 1]?.name);
+        const i = Math.floor(random() * c.game_mode_configs.length);
+        const { source, from } = random() < 0.4 ? C.standardProfile(MODE.KEYBOARD) : { source: c.game_mode_configs[i], from: c };
+        if (random() < 0.5) { if (!C.noRoomFor(c, source)) { C.addProfile(c, source, `p${made++}`, from); mark(); } } else if (c.game_mode_configs.length > 1) {
+          const gone = c.game_mode_configs[i].name;
+          const back = C.removeProfile(c, i);
+          c.communication_backend_configs.forEach((r, n) => { if (!back.includes(r)) same(c.game_mode_configs[r.default_mode_config - 1]?.name, names[n]); else same(names[n], gone); });
+        }
+        for (const p of c.game_mode_configs) if (p.keyboard_mode_config) yes(c.keyboard_modes[p.keyboard_mode_config - 1] === owner.get(p.name), `${p.name} kept its keys`);
+        same([C.configProblem(c), c.keyboard_modes.length], ['', c.game_mode_configs.filter(p => p.keyboard_mode_config).length]);
+      }
+    });
+  });
+
+  group('Plug-in rules', test => {
+    const rule = (backend_id, start, ...hold) => ({ ...C.emptyMessage('CommunicationBackendConfig'), backend_id, default_mode_config: start, activation_binding: hold.map(n => BTN[n]) });
+    const setup = (usb, ...rules) => ({ ...C.builtInConfig(), communication_backend_configs: rules, default_backend_config: usb, default_usb_backend_config: usb });
+    const holds = c => c.communication_backend_configs.map(r => r.activation_binding.map(id => C.BUTTON_NAME[id]).join('+'));
+    const X = C.CONNECTION;
+    /** What the firmware does with these buttons held: the first rule whose hold is down. */
+    const wins = (c, held) => c.communication_backend_configs.find(r => r.activation_binding.length && r.activation_binding.every(id => held.includes(id)));
+    test('The built-in setup and the real one are never reordered', () => {
+      for (const c of [C.builtInConfig(), dec('Config', REAL_SETUP)]) {
+        const before = enc('Config', c);
+        C.sortRules(c);
+        same(enc('Config', c), before);
+        same(C.ruleProblems(c, C.SCHISM_IDS, BTN.LT3), []);
+      }
+    });
+    test('A longer hold is put before the shorter one inside it, and USB keeps its rule', () => {
+      const c = setup(2, rule(X.DINPUT, 1, 'RF1'), rule(X.XINPUT, 1), rule(X.SWITCH, 3, 'RF1', 'RF2'), rule(X.SETUP, 0, 'MB1'));
+      C.sortRules(c);
+      same(holds(c), ['', 'RF1+RF2', 'RF1', 'MB1']);
+      same([c.default_backend_config, c.default_usb_backend_config], [1, 1]);
+    });
+    test('The rule for nothing held leads its type', () => {
+      const c = setup(1, rule(X.XINPUT, 1), rule(X.GAMECUBE, 3, 'RF2'), rule(X.GAMECUBE, 1));
+      C.sortRules(c);
+      same(c.communication_backend_configs[C.ruleForNothing(c, X.GAMECUBE)].default_mode_config, 1);
+    });
+    test('300 random sets of rules: after ordering, every hold does what it says', () => {
+      const random = noise(11), pick = list => list[Math.floor(random() * list.length)], names = ['RF1', 'RF2', 'RF3', 'MB1'];
+      for (let n = 0; n < 300; n++) {
+        const seen = new Set(), rules = [rule(X.XINPUT, 1)];
+        while (rules.length < 2 + Math.floor(random() * 8)) {
+          const hold = [...new Set(random() < 0.15 ? [] : random() < 0.5 ? [pick(names)] : [pick(names), pick(names)])].sort();
+          if (hold.length && seen.has(hold.join())) continue; // equal holds are warned about, not sorted out
+          seen.add(hold.join());
+          rules.push(rule(pick([1, 3, 4, 7, 8]), 1, ...hold));
+        }
+        for (let i = rules.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [rules[i], rules[j]] = [rules[j], rules[i]]; }
+        const c = setup(rules.findIndex(r => r.backend_id === X.XINPUT) + 1, ...rules);
+        C.sortRules(c);
+        for (const r of c.communication_backend_configs) if (r.activation_binding.length) yes(wins(c, r.activation_binding) === r, `${holds(c)} reaches ${r.activation_binding}`);
+        for (const what of [X.GAMECUBE, X.N64]) {
+          const type = c.communication_backend_configs.filter(r => r.backend_id === what);
+          if (type.some(r => !r.activation_binding.length)) yes(!c.communication_backend_configs[C.ruleForNothing(c, what)].activation_binding.length, 'no hold leads');
+        }
+        same(c.communication_backend_configs[c.default_usb_backend_config - 1].backend_id, X.XINPUT);
+      }
+    });
+    test('Changing what nothing held does never touches a hold', () => {
+      const c = setup(1, rule(X.XINPUT, 1, 'RF1'), rule(X.SETUP, 0, 'MB1'));
+      C.setForNothing(c, 'usb', { default_mode_config: 3 });
+      const usb = c.communication_backend_configs[c.default_usb_backend_config - 1];
+      same([usb.default_mode_config, usb.activation_binding, wins(c, [BTN.RF1]).default_mode_config], [3, [], 1]);
+      C.setForNothing(c, X.N64, { default_mode_config: 2 });
+      same(c.communication_backend_configs[C.ruleForNothing(c, X.N64)].default_mode_config, 2, 'a missing one is added');
+      C.setForNothing(c, X.N64, { default_mode_config: 4 });
+      same(c.communication_backend_configs.filter(r => r.backend_id === X.N64).length, 1, 'and then changed, not added again');
+    });
+    test('Deleting a hold keeps the rest pointing at the right rules', () => {
+      const c = C.builtInConfig();
+      c.default_usb_backend_config = c.default_backend_config = 3; // the Switch rule, which also has a hold
+      C.removeRule(c, 1);
+      same([c.communication_backend_configs.length, c.default_usb_backend_config, c.communication_backend_configs[1].backend_id], [7, 2, X.SWITCH]);
+      C.removeRule(c, 1);
+      same([c.communication_backend_configs.length, c.communication_backend_configs[c.default_usb_backend_config - 1].backend_id], [7, X.SWITCH], 'it still runs with nothing held');
+      same(c.communication_backend_configs[c.default_usb_backend_config - 1].activation_binding, []);
+      c.default_backend_config = 1; c.default_usb_backend_config = 2;
+    });
+    /* DEFAULT USB MODE: what it does over USB with nothing held. A position in the rules, so every change to them can break it. */
+    const usbRule = c => c.communication_backend_configs[c.default_usb_backend_config - 1];
+    const choices = c => C.usbChoices(c).map(x => `${C.CONNECTION_NAME[x.connection]} ${x.start}${x.now ? ' now' : ''}${x.rule < 0 ? ' new' : ''}`);
+    test('USB mode: picking points at a rule that exists, and leaves its hold alone', () => {
+      const c = C.builtInConfig(), before = holds(c);
+      same(choices(c), ['XInput 1 now', 'DInput 1', 'Switch 3']);
+      C.chooseUsb(c, X.DINPUT);
+      same([c.default_usb_backend_config, holds(c), choices(c)], [2, before, ['XInput 1', 'DInput 1 now', 'Switch 3']]);
+      C.chooseUsb(c, X.XINPUT);
+      same(enc('Config', c), enc('Config', C.builtInConfig()), 'and picking the old one again brings back the same bytes');
+    });
+    test('USB mode: a connection without a rule gets one, up to 10', () => {
+      const c = setup(1, rule(X.XINPUT, 2), rule(X.SETUP, 0, 'MB1'));
+      same(choices(c), ['XInput 2 now', 'DInput 2 new', 'Switch 2 new']);
+      C.chooseUsb(c, X.SWITCH);
+      same([usbRule(c).backend_id, usbRule(c).default_mode_config, usbRule(c).activation_binding, c.communication_backend_configs.length], [X.SWITCH, 2, [], 3]);
+      C.chooseUsb(c, X.XINPUT); C.chooseUsb(c, X.SWITCH);
+      same(c.communication_backend_configs.length, 3, 'only once');
+      usbRule(c).backend_id = X.DINPUT; usbRule(c).default_mode_config = 7;
+      same(choices(c), ['XInput 2', 'DInput 7 now', 'Switch 1 new'], 'a keyboard profile does not carry over to Switch');
+      while (c.communication_backend_configs.length < 10) C.addRule(c, [BTN.RF1, C.SCHISM_IDS[c.communication_backend_configs.length + 3]], X.GAMECUBE, 1);
+      const full = enc('Config', c);
+      let text = ''; try { C.chooseUsb(c, X.SWITCH); } catch (e) { text = e.message; }
+      yes(/holds 10 plug-in rules.*Delete one/.test(text), text); same(enc('Config', c), full);
+      C.chooseUsb(c, X.XINPUT); same(usbRule(c).backend_id, X.XINPUT, 'the ones that exist still work');
+    });
+    test('USB mode: one choice for each connection, whatever rules there are', () => {
+      const c = setup(4, rule(X.XINPUT, 1, 'RF1'), rule(X.XINPUT, 3), rule(X.XINPUT, 1), rule(X.XINPUT, 1, 'RF2'), rule(X.GAMECUBE, 1), rule(X.SETUP, 0, 'MB1'));
+      same(C.usbChoices(c).map(x => [x.connection, x.start, x.rule, x.now]), [[X.XINPUT, 1, 3, true], [X.DINPUT, 1, -1, false], [X.SWITCH, 1, -1, false]], 'the one in use');
+      c.default_usb_backend_config = 1 + c.communication_backend_configs.findIndex(r => r.backend_id === X.GAMECUBE); yes(!C.usbChoices(c).some(x => x.now), 'none is marked when it is set to a console');
+      same(C.usbChoices(c)[0].rule, 1, 'and then the one without a hold');
+      c.default_usb_backend_config = 0; yes(!C.usbChoices(c).some(x => x.now), 'or to nothing');
+    });
+    test('USB mode: each one starts in the profile picked for it, and no hold changes', () => {
+      const c = C.builtInConfig(), before = holds(c), was = [[BTN.RF3], [BTN.RF2]].map(h => ({ ...wins(c, h) })), rules = c.communication_backend_configs;
+      C.chooseUsb(c, X.XINPUT, 4); same([usbRule(c).default_mode_config, rules.length], [4, 8], 'a rule without a hold is changed');
+      C.chooseUsb(c, X.DINPUT, 7); same([choices(c), rules.length], [['XInput 4', 'DInput 7 now', 'Switch 3'], 9], 'RF3 has the only DInput rule, so this adds one');
+      C.chooseUsb(c, X.DINPUT, 2); same([choices(c)[1], rules.length], ['DInput 2 now', 9], 'which is then changed, not added to');
+      C.chooseUsb(c, X.XINPUT); same(choices(c), ['XInput 4 now', 'DInput 2', 'Switch 3'], 'each remembers its own');
+      C.chooseUsb(c, X.SWITCH, 3); same([usbRule(c).activation_binding, rules.length], [[BTN.RF2], 9], 'a hold that does the same is shared');
+      C.chooseUsb(c, X.SWITCH, 1); same([usbRule(c).activation_binding, rules.length], [[], 10], 'until it differs');
+      same([[BTN.RF3], [BTN.RF2]].map(h => wins(c, h)), was); yes(before.every(h => holds(c).some(x => JSON.stringify(x) === JSON.stringify(h))), 'every hold is still there');
+      same(C.configProblem(c), '');
+    });
+    test('USB mode: changing a hold that shares its rule leaves the USB mode alone', () => {
+      const c = C.builtInConfig(); C.chooseUsb(c, X.DINPUT);
+      C.setRule(c, 1, { backend_id: X.GAMECUBE, default_mode_config: 3 });
+      same([usbRule(c).backend_id, usbRule(c).default_mode_config, usbRule(c).activation_binding], [X.DINPUT, 1, []]);
+      same(wins(c, [BTN.RF3]).backend_id, X.GAMECUBE, 'and the hold did change');
+      const d = C.builtInConfig(); C.chooseUsb(d, X.DINPUT); C.setRule(d, 1, { activation_binding: [BTN.RF4] });
+      same([d.communication_backend_configs.length, usbRule(d).activation_binding], [8, [BTN.RF4]], 'other buttons for the hold need no rule of their own');
+    });
+    test('USB mode: survives 4000 random adds, moves, changes and deletes of rules and profiles', () => {
+      const random = noise(23), pick = list => list[Math.floor(random() * list.length)], did = {};
+      for (let round = 0; round < 100; round++) {
+        const c = C.builtInConfig(), rules = c.communication_backend_configs, NAMES = ['RF1', 'RF2', 'RF3', 'RF4', 'MB1'];
+        c.game_mode_configs.forEach((p, i) => { p.name = `P${i}`; });
+        C.chooseUsb(c, pick([X.XINPUT, X.DINPUT, X.SWITCH]));
+        for (let n = 0; n < 40; n++) {
+          const type = usbRule(c).backend_id, start = c.game_mode_configs[usbRule(c).default_mode_config - 1].name;
+          const what = pick(['add', 'delete', 'hold', 'change', 'sort', 'profile', 'usb', 'nothing']);
+          const hold = [...new Set([pick(NAMES), pick(NAMES)])].map(x => BTN[x]), at = Math.floor(random() * rules.length);
+          let gone = '', expect = [type, start];
+          if (what === 'add') { if (rules.length === 10) continue; C.addRule(c, hold, pick([1, 2, 3, 4, 7]), 1); C.sortRules(c); }
+          if (what === 'delete') C.removeRule(c, at);
+          if (what === 'hold') { if (!rules[at].activation_binding.length) continue; C.setRule(c, at, { activation_binding: hold }); }
+          if (what === 'change') { if (!rules[at].activation_binding.length || rules.length === 10) continue; C.setRule(c, at, { backend_id: pick([1, 2, 3, 7]), default_mode_config: 1 }); }
+          if (what === 'sort') { for (let i = rules.length - 1; i > 0; i--) { // put them in any order, as another program might
+            const j = Math.floor(random() * (i + 1)), of = ['default_backend_config', 'default_usb_backend_config'].map(ref => rules[c[ref] - 1]);
+            [rules[i], rules[j]] = [rules[j], rules[i]];
+            c.default_backend_config = rules.indexOf(of[0]) + 1; c.default_usb_backend_config = rules.indexOf(of[1]) + 1;
+          } C.sortRules(c); }
+          if (what === 'profile') { if (c.game_mode_configs.length < 3) continue; const i = Math.floor(random() * (c.game_mode_configs.length - 1)); gone = c.game_mode_configs[i].name; C.removeProfile(c, i); }
+          if (what === 'usb') { const to = pick(C.usbChoices(c)); if (to.rule < 0 && rules.length === 10) continue; expect = [to.connection, c.game_mode_configs[to.start - 1].name]; C.chooseUsb(c, to.connection, to.start); }
+          if (what === 'nothing') { if (rules.length === 10) continue; const i = 1 + Math.floor(random() * c.game_mode_configs.length); C.setForNothing(c, X.GAMECUBE, { default_mode_config: i }); }
+          did[what] = (did[what] || 0) + 1;
+          const now = usbRule(c), text = `round ${round}, step ${n}, ${what}`;
+          yes(now && now.backend_id === expect[0], `${text}: still ${C.CONNECTION_NAME[expect[0]]}`);
+          if (gone !== expect[1]) same(c.game_mode_configs[now.default_mode_config - 1].name, expect[1], `${text}: same profile`);
+          same(C.usbChoices(c).filter(x => x.now).length, 1, `${text}: one is marked`);
+          same(C.configProblem(c), '', text);
+        }
+      }
+      yes(['add', 'delete', 'hold', 'change', 'sort', 'profile', 'usb', 'nothing'].every(k => did[k] > 100), JSON.stringify(did));
+    });
+    test('Problems: same hold, the bootloader button, no way into setup mode, keys over XInput', () => {
+      const c = C.builtInConfig(), kinds = () => C.ruleProblems(c, C.SCHISM_IDS, BTN.LT3).map(x => x.kind);
+      C.addRule(c, [BTN.RF3], X.XINPUT, 1);
+      same(kinds(), ['same hold']);
+      c.communication_backend_configs[8].activation_binding = [BTN.LT3];
+      same(kinds(), ['bootloader']);
+      c.communication_backend_configs[8] = rule(X.XINPUT, 7, 'RF4');
+      same(kinds(), ['keyboard']);
+      c.communication_backend_configs.splice(7, 2);
+      same(kinds(), ['no setup']);
+      c.communication_backend_configs[2].activation_binding = [BTN.MB9 || BTN.LF5];
+      yes(kinds().includes('missing button'), kinds().join());
+    });
+    test('At most 10 rules, and at most 2 buttons', () => {
+      const c = C.builtInConfig();
+      C.addRule(c, [BTN.RF4], X.SWITCH, 1); C.addRule(c, [BTN.RF5], X.SWITCH, 1);
+      let text = ''; try { C.addRule(c, [BTN.RF6], X.SWITCH, 1); } catch (e) { text = e.message; }
+      yes(/holds 10 plug-in rules/.test(text), text);
+      c.communication_backend_configs[1].activation_binding = [1, 2, 3];
+      yes(/plug-in hold of more than 2/.test(C.configProblem(c)), C.configProblem(c));
+    });
+  });
+
+  group('Keyboard keys', test => {
+    const at6 = c => c.game_mode_configs[6], keys = (c, n, remaps) => C.keysOn(c, at6(c), BTN[n], remaps);
+    test('Every key has one code, one number and one name', () => {
+      const all = Object.values(C.KEYS).flat();
+      for (const part of [0, 1, 2]) same(new Set(all.map(k => k[part])).size, all.length);
+      same(['KeyA', 'KeyZ', 'Digit1', 'Digit0', 'Enter', 'Space', 'F1', 'F12', 'F13', 'ArrowRight', 'ArrowUp', 'Numpad1', 'Numpad0', 'ControlLeft', 'MetaRight'].map(c => C.keyByCode[c]),
+        [4, 29, 30, 39, 40, 44, 58, 69, 104, 79, 82, 89, 98, 224, 231], 'against the USB HID usage tables');
+    });
+    test('The standard layout is what it should be', () => { // test_profiles.cpp checks the firmware against the same numbers
+      const c = C.builtInConfig(), layout = { LF4: 225, LF3: 4, LF2: 22, LF1: 7, LT1: 26, LT2: 39, LT3: 55, MB1: 41,
+        RF5: 24, RF6: 12, RF7: 18, RF8: 19, RF1: 11, RF2: 13, RF3: 14, RF4: 15, RT4: 82, RT3: 80, RT5: 79, RT2: 81, RT1: 25 };
+      same(Object.keys(layout).length, C.SCHISM_IDS.length);
+      for (const [n, key] of Object.entries(layout)) same(keys(c, n), [key], n);
+      same(at6(c).socd_pairs.map(p => [p.button_dir1, p.button_dir2]), [[BTN.LF3, BTN.LF1], [BTN.LT1, BTN.RT4]], 'the pairs HayBox has');
+    });
+    test('Setting, turning off and restoring a key', () => {
+      const c = C.builtInConfig(), set = (n, k) => C.setKey(c, 6, BTN[n], k, C.SCHISM_IDS);
+      const before = enc('Config', c);
+      set('LF4', 44); same([keys(c, 'LF4'), keys(c, 'LF3')], [[44], [4]]);
+      set('LF4', C.standardKey(BTN.LF4)); same(enc('Config', c), before, 'back to the same bytes');
+      set('LF4', 0); same(keys(c, 'LF4'), []);
+      set('MB4', 41); same(keys(c, 'MB4'), [41], 'a button that had no key');
+    });
+    test('A key table shared with another profile is split before it is changed', () => {
+      const c = C.builtInConfig();
+      c.game_mode_configs[5] = C.clone(c.game_mode_configs[6]);
+      C.setKey(c, 6, BTN.LF4, 44, C.SCHISM_IDS);
+      same([keys(c, 'LF4'), C.keysOn(c, c.game_mode_configs[5], BTN.LF4), c.keyboard_modes.length], [[44], [225], 2]);
+    });
+    test('With remaps in the profile, only the button asked for changes', () => { // mappings are by LOGICAL button
+      const c = C.builtInConfig();
+      at6(c).button_remapping = [{ physical_button: BTN.LF1, activates: BTN.LF2 }, { physical_button: BTN.RF1, activates: C.OFF }];
+      same([keys(c, 'LF1'), keys(c, 'LF1', false), keys(c, 'RF1')], [[22], [7], []], 'stock HayBox ignores remaps here, ours does not');
+      const others = () => C.SCHISM_IDS.filter(id => ![BTN.LF1, BTN.RF1].includes(id)).map(id => C.keysOn(c, at6(c), id));
+      const before = others();
+      C.setKey(c, 6, BTN.LF1, 44, C.SCHISM_IDS); C.setKey(c, 6, BTN.RF1, 40, C.SCHISM_IDS);
+      same([keys(c, 'LF1'), keys(c, 'RF1'), others()], [[44], [40], before]);
+    });
+  });
+
+  group('A setup from other firmware', test => {
+    const real = () => dec('Config', REAL_SETUP);
+    test('Reads and writes back as the same 463 bytes', () => { same(REAL_SETUP.length, 463); same(enc('Config', real()), REAL_SETUP); });
+    test('Nothing in it is unknown to this page', () => { yes(!JSON.stringify(real()).includes('_unknown'), 'no unknown fields'); same(enc('Config', real(), true), REAL_SETUP); });
+    test('Holds what the controller was seen to hold', () => {
+      const c = real();
+      same([c.game_mode_configs.length, c.communication_backend_configs.length, c.keyboard_modes.length, c.custom_modes.length], [7, 8, 1, 0]);
+      same(c.game_mode_configs.flatMap(p => p.button_remapping.map(r => [p.mode_id, C.BUTTON_NAME[r.physical_button], C.BUTTON_NAME[r.activates]])),
+        [[MODE.FGC, 'RT4', 'LT1']]);
+    });
+    test('Raises no false alarms', () => {
+      const c = real();
+      same(C.configProblem(c), '');
+      c.game_mode_configs.forEach((p, i) => {
+        same(C.missingActions(p, C.SCHISM_IDS, false), [], C.profileNames(c)[i]);
+        same(C.profileHoldProblems(c, i, C.SCHISM_IDS), [], C.profileNames(c)[i]);
+      });
+    });
+    test('A backup restores every byte', () => same(enc('Config', C.fromBackup(C.toBackup(real(), {})).config), REAL_SETUP));
+    test('Moving a button and moving it back leaves the same bytes', () => {
+      const c = real(), p = c.game_mode_configs[0], was = enc('Config', c);
+      C.swap(p, BTN.RF3, BTN.RT1, C.actionNamed(MODE.MELEE, 'A', false));
+      yes(!C.sameBytes(enc('Config', c), was), 'changed');
+      C.swap(p, BTN.RF3, BTN.RT1, C.actionNamed(MODE.MELEE, 'Z', false));
+      same(enc('Config', c), REAL_SETUP);
+    });
+  });
+
+  group('Backup files', test => {
+    test('A backup restores every byte', () => same(enc('Config', C.fromBackup(C.toBackup(fullConfig(), { device_name: 'schism' })).config), enc('Config', fullConfig())));
+    test('Other files, damaged files and newer files are refused', () => {
+      throws(() => C.fromBackup('hello'), /not a remapper backup/);
+      throws(() => C.fromBackup('null'), /not a remapper backup/);
+      throws(() => C.fromBackup('{"format":"x","config":""}'), /not a remapper backup/);
+      const file = JSON.parse(C.toBackup(fullConfig(), {}));
+      throws(() => C.fromBackup(JSON.stringify({ ...file, version: 2 })), /newer version/);
+      throws(() => C.fromBackup(JSON.stringify({ ...file, config: file.config.slice(0, 40) })), /damaged/);
+      throws(() => C.fromBackup(JSON.stringify({ ...file, config: '' })), /no profiles/);
+    });
+    test('A setup too big for the controller is refused', () => { const c = C.builtInConfig(); while (c.game_mode_configs.length < 11) c.game_mode_configs.push(melee()); throws(() => C.fromBackup(C.toBackup(c, {})), /11 profiles/); });
+  });
+
+  /* --- sessions with the pretend controller --- */
+  const live = [];
+  async function open(options = {}, session = new C.Session({ timeout: 150, pollEvery: 5 })) {
+    const pad = options instanceof C.PretendController ? options : new C.PretendController(options);
+    live.push(session);
+    const ok = await session.connect(new C.PretendTransport(pad));
+    return { pad, session, ok };
+  }
+  const putA = (session, on = 'RF1') => session.edit('test', 0, c => C.assign(c.game_mode_configs[0], BTN[on], C.actionNamed(MODE.MELEE, 'A')));
+  const running = (pad, name) => C.actionOn(pad.running.game_mode_configs[0], BTN[name])?.name;
+  const flash = pad => dec('Config', pad.flash);
+
+  group('Talking to the controller', test => {
+    test('Connects through viewer text and split packets, twenty different ways', async () => {
+      for (let seed = 1; seed <= 20; seed++) {
+        const { session, ok } = await open({ seed });
+        yes(ok && session.live && session.isSchism && !session.dirty, `connected with seed ${seed}: ${session.problem}`);
+        same(enc('Config', session.saved), enc('Config', C.builtInConfig()));
+        await session.disconnect();
+      }
+    });
+    test('An edit runs on the controller at once and is not saved', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      same([running(pad, 'RF1'), C.actionOn(flash(pad).game_mode_configs[0], BTN.RF1).name, pad.previewing], ['A', 'B', true]);
+      yes(session.dirty, 'still unsaved');
+    });
+    test('Quick edits send only the newest setup', async () => {
+      const { pad, session } = await open();
+      for (let i = 0; i < 40; i++) session.edit('spam', 0, c => { c.rgb_brightness = i + 1; });
+      await until(() => session.preview === 'running', 'preview');
+      same(pad.running.rgb_brightness, 40);
+      yes(pad.log.filter(c => c === CMD.PREVIEW_CONFIG).length <= 3, 'few previews sent');
+    });
+    test('Save stores it, checks it, and clears the unsaved state', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      const result = await session.save();
+      same([result.ok, session.dirty, session.preview], [true, false, 'off'], result.message);
+      same(C.actionOn(flash(pad).game_mode_configs[0], BTN.RF1).name, 'A');
+      yes(pad.log.at(-1) === CMD.GET_CONFIG || pad.log.includes(CMD.GET_CONFIG, 5), 'read back');
+    });
+    test('Undo back to the saved setup stops the preview, redo starts it again', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      await until(() => pad.previewing, 'preview');
+      session.undo();
+      await until(() => !pad.previewing && session.preview === 'off', 'reverted');
+      same([running(pad, 'RF1'), session.dirty], ['B', false]);
+      session.redo();
+      await until(() => pad.previewing, 'preview again');
+      same(running(pad, 'RF1'), 'A');
+    });
+    test('Revert returns to the saved setup and can itself be undone', async () => {
+      const { pad, session } = await open();
+      putA(session); putA(session, 'RF2');
+      session.revert();
+      yes(!session.dirty, 'clean');
+      await until(() => !pad.previewing && session.preview === 'off', 'reverted');
+      session.undo();
+      same([C.actionOn(session.draft.game_mode_configs[0], BTN.RF2).name, session.dirty], ['A', true]);
+    });
+    test('A save the controller refuses says why and keeps the draft', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      const draft = session.draft, before = pad.flash;
+      pad.failNext[CMD.SET_CONFIG] = 'Failed to save config to memory';
+      const result = await session.save();
+      yes(!result.ok && /Failed to save config to memory$/.test(result.message), result.message);
+      yes(session.draft === draft && session.dirty && session.canSave && pad.flash === before, 'nothing lost');
+      yes((await session.save()).ok, 'works the second time');
+    });
+    test('A preview the controller refuses is reported and keeps the draft', async () => {
+      const { pad, session } = await open();
+      await until(() => pad.log.includes(CMD.GET_INPUTS), 'polling');
+      pad.failNext[CMD.PREVIEW_CONFIG] = 'No room';
+      putA(session);
+      await until(() => session.preview === 'failed', 'failure');
+      same([session.previewProblem, session.dirty, running(pad, 'RF1')], ['No room', true, 'B']);
+    });
+    test('A save with no answer is not called a success', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 60, pollEvery: 5 }));
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      pad.muteNext[CMD.SET_CONFIG] = 1;
+      const result = await session.save();
+      yes(!result.ok && /did not confirm/.test(result.message) && session.dirty, result.message);
+    });
+    test('A save whose answer got lost is recognised by reading back', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 60, pollEvery: 5 }));
+      putA(session);
+      pad.lateNext[CMD.SET_CONFIG] = 700; // stored, but the reply comes after the page gave up
+      const result = await session.save();
+      yes(result.ok && !session.dirty, result.message);
+    });
+    test('A late reply is never taken for the answer to a later save', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 60, pollEvery: 5 }));
+      pad.lateNext[CMD.PREVIEW_CONFIG] = 200;     // SUCCESS for the preview arrives while Save is waiting
+      pad.muteNext[CMD.SET_CONFIG] = 1;           // and the save itself goes nowhere
+      putA(session);
+      const result = await session.save();
+      yes(!result.ok && session.dirty, `not saved: ${result.message}`);
+    });
+    test('Unplugging in the middle of a save keeps the draft', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      pad.muteNext[CMD.SET_CONFIG] = 1;
+      const saving = session.save();
+      await until(() => !pad.muteNext[CMD.SET_CONFIG], 'save sent');
+      pad.unplug();
+      const result = await saving;
+      yes(!result.ok && /unplugged/.test(result.message), result.message);
+      same([session.status, session.dirty, C.actionOn(session.draft.game_mode_configs[0], BTN.RF1).name], ['lost', true, 'A']);
+    });
+    test('Unplug, keep editing, plug back in: the draft carries on and runs again', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      await until(() => pad.previewing, 'preview');
+      pad.unplug();
+      await until(() => session.status === 'lost', 'noticed');
+      same(running(pad, 'RF1'), 'B', 'power loss drops the preview');
+      putA(session, 'RF2');
+      yes(await session.connect(new C.PretendTransport(pad)), 'reconnected');
+      yes(!session.conflict, 'same setup as before, so no question');
+      await until(() => pad.previewing && session.preview === 'running', 'preview again');
+      same([running(pad, 'RF1'), running(pad, 'RF2')], ['A', 'A']);
+      session.undo(); session.undo();
+      yes(!session.dirty, 'history survived too');
+    });
+    test('Coming back to a controller with a different setup asks first', async () => {
+      for (const keep of [true, false]) {
+        const { pad, session } = await open();
+        putA(session);
+        pad.unplug();
+        const other = C.builtInConfig(); other.rgb_brightness = 77;
+        const second = new C.PretendController({ saved: other });
+        yes(await session.connect(new C.PretendTransport(second)), 'connected');
+        yes(session.conflict && !session.canSave, 'asks, and Save waits');
+        await C.sleep(40);
+        yes(!second.previewing, 'nothing sent before the answer');
+        session.settle(keep);
+        if (keep) { await until(() => second.previewing, 'mine runs'); same(running(second, 'RF1'), 'A'); }
+        else { same([session.draft.rgb_brightness, session.dirty], [77, false]); session.undo(); same(C.actionOn(session.draft.game_mode_configs[0], BTN.RF1).name, 'A', 'undo brings mine back'); }
+      }
+    });
+    test('A save that landed just before unplugging is noticed on return', async () => {
+      const { pad, session } = await open();
+      putA(session);
+      pad.flash = enc('Config', session.draft);
+      pad.unplug();
+      await session.connect(new C.PretendTransport(pad));
+      same([session.dirty, !!session.conflict], [false, false]);
+    });
+    test('Half a lost reply does not spoil the one after it', async () => { // found by the line fault test below
+      const reply = C.packet(CMD.SET_DEVICE_INFO, enc('DeviceInfo', { firmware_name: 'HayBox', firmware_version: '3', device_name: 'schism' }));
+      let requests = 0;
+      const transport = { source: 'test', open: async () => {}, close: async () => {}, write: async bytes => {
+        const command = C.cobsDecode(bytes.slice(0, -1))?.[0];
+        if (!command) return;
+        const answer = command === CMD.GET_DEVICE_INFO ? reply : C.packet(CMD.SUCCESS);
+        setTimeout(() => transport.ondata(++requests === 1 ? answer.slice(0, 2) : answer), 0);
+      } };
+      const link = new C.Link(transport, { timeout: 60 });
+      await link.start();
+      await link.preview(new Uint8Array(4)).then(() => { throw new Error('should time out'); }, e => same(e.kind, 'timeout'));
+      await link.preview(new Uint8Array(4)); // must work straight away
+      same(requests, 3, 'one lost, one to get back in step, one real');
+    });
+    test('Losing the controller while connecting is reported', async () => {
+      const pad = new C.PretendController(); pad.muteNext[CMD.GET_CONFIG] = 1;
+      const session = new C.Session({ timeout: 300 }), going = session.connect(new C.PretendTransport(pad));
+      await until(() => pad.log.includes(CMD.GET_CONFIG), 'part way');
+      pad.unplug();
+      same([await going, session.status], [false, 'idle']);
+      yes(/unplugged/.test(session.problem), session.problem);
+    });
+    test('A preview left over from an earlier visit is pointed out and can be cleared', async () => {
+      const first = await open(); putA(first.session);
+      await until(() => first.pad.previewing, 'preview');
+      await first.session.disconnect();
+      const { session, pad } = await open(first.pad);
+      yes(session.strayPreview && !session.dirty, 'noticed');
+      await session.clearStrayPreview();
+      same([pad.previewing, session.strayPreview], [false, false]);
+    });
+    test('No saved setup: the built-in one is shown, unsaved', async () => {
+      const { session } = await open({ saved: null });
+      yes(session.dirty && session.saved === null && session.canSave && /built-in/.test(session.problem), session.problem);
+      yes((await session.save()).ok && !session.dirty, 'can be saved');
+    });
+    test('The built-in setup loads as an unsaved draft', async () => {
+      const mine = C.builtInConfig(); mine.rgb_brightness = 5;
+      const { session, pad } = await open({ saved: mine });
+      await session.loadDefaults();
+      yes(session.dirty && pad.log.includes(CMD.GET_DEFAULT_CONFIG), 'from the controller, unsaved');
+      same([session.draft.rgb_brightness, flash(pad).rgb_brightness], [0, 5]);
+    });
+    test('Unknown fields reach the controller untouched when only a remap changed', async () => {
+      const { session, pad } = await open();
+      pad.flash = enc('Config', fullConfig());
+      await session.disconnect();
+      const second = await open(pad);
+      putA(second.session);
+      let sent; const write = second.session.link.transport.write.bind(second.session.link.transport);
+      second.session.link.transport.write = bytes => { const d = C.cobsDecode(bytes.slice(0, -1)); if (d?.[0] === CMD.SET_CONFIG) sent = d.slice(1); return write(bytes); };
+      const result = await second.session.save();
+      yes(result.ok && /did not keep/.test(result.message), result.message);
+      const want = fullConfig(); C.assign(want.game_mode_configs[0], BTN.RF1, C.actionNamed(MODE.MELEE, 'A'));
+      same(sent, enc('Config', want));
+    });
+    test('Live view reports presses, remapped actions and outputs', async () => {
+      let last; const session = new C.Session({ timeout: 150, pollEvery: 5, oninputs: i => { last = i; } });
+      const { pad } = await open({}, session);
+      putA(session, 'LT3');
+      await until(() => pad.previewing, 'preview');
+      pad.press(BTN.LT3); pad.press(BTN.LF3);
+      await until(() => last && C.inMask(last.physical, BTN.LF3), 'presses');
+      same([C.idsInMask(last.physical), C.idsInMask(last.logical), last.digital, last.lx], [[BTN.LF3, BTN.LT3], [BTN.LF3, BTN.RT1], 1, 48]);
+    });
+    test('A hold on the controller changes the profile the page reports', async () => {
+      const seen = [], { pad, session } = await open({}, new C.Session({ timeout: 150, pollEvery: 5, onactive: i => seen.push(i) }));
+      for (const n of ['LT1', 'MB1', 'LF2']) pad.press(BTN[n]);
+      await until(() => session.activeProfile === 2, 'Ultimate');
+      pad.releaseAll();
+      same(seen, [2]);
+    });
+    test('The page can switch the controller, and that is not taken for a hold', async () => {
+      const seen = [], { pad, session } = await open({}, new C.Session({ timeout: 150, pollEvery: 5, onactive: i => seen.push(i) }));
+      await session.follow(3);
+      same([session.activeProfile, pad.active, session.followProblem], [3, 3, '']);
+      await C.sleep(60);
+      same(seen, []);
+      await session.follow(6);
+      yes(session.followProblem.length > 0, 'a keyboard profile is refused over XInput, with a reason');
+      same(pad.active, 3);
+    });
+    test('Following waits until the controller runs the draft, because profiles go by position', async () => {
+      const { pad, session } = await open();
+      for (let n = 0; n < 2; n++) session.edit('add', 0, c => { c.game_mode_configs.push(C.clone(c.game_mode_configs[0])); });
+      await session.follow(8); // the first preview is on its way, without this profile
+      await until(() => session.activeProfile === 8 || session.followProblem, 'the new profile');
+      same([session.followProblem, pad.active], ['', 8]);
+      yes(pad.log.indexOf(C.CMD.PREVIEW_CONFIG) < pad.log.indexOf(C.CMD.ACTIVATE_PROFILE), 'preview first');
+    });
+    test('Undo and redo of a new profile each show the right one', async () => {
+      const { session } = await open();
+      session.edit('add', 2, c => { C.addProfile(c, c.game_mode_configs[0], 'B'); }, 7);
+      const { profile, after } = session.undo();
+      same([profile, after, session.redo().after], [2, 7, 7]);
+    });
+    test('The buttons held while plugging in choose the connection and the profile', async () => {
+      const { pad, session } = await open();
+      const plugIn = async (...names) => {
+        pad.unplug(); pad.releaseAll(); names.forEach(n => pad.press(BTN[n]));
+        pad.powerUp(); pad.releaseAll();
+        return pad.listens && await session.connect(new C.PretendTransport(pad)) ? [session.connection, session.activeProfile] : 'no answer';
+      };
+      same([await plugIn('RF3'), await plugIn(), await plugIn('MB1')], [[1, 0], [2, 0], [8, -1]]);
+      same([await plugIn('RF2'), pad.connection], ['no answer', C.CONNECTION.SWITCH]);
+      same([await plugIn('LT3'), pad.connection], ['no answer', 0], 'the bootloader');
+    });
+    test('Over DInput a keyboard profile runs, and types', async () => {
+      const { pad, session } = await open({ kind: 'dinput' }), typed = [];
+      pad.ontype = (key, down) => typed.push(`${down ? '+' : '-'}${C.keyName(key)}`);
+      await session.follow(6);
+      same([session.followProblem, session.connection, pad.active], ['', 1, 6]);
+      pad.press(BTN.LF4); pad.press(BTN.LF3); pad.releaseAll();
+      same(typed, ['+L Shift', '+A', '-L Shift', '-A']);
+    });
+    test('A controller that stops answering ends the session but not the draft', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 30, pollEvery: 5 }));
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      pad.kind = 'play';
+      await until(() => session.status === 'lost', 'gave up');
+      yes(session.dirty && /stopped answering/.test(session.problem), session.problem);
+    });
+    /* A controller can hang while the page is asking for presses. */
+    const within = (promise, ms = 3000) => Promise.race([promise, C.sleep(ms).then(() => 'still waiting')]);
+    test('A frozen controller, which takes no bytes either, ends the session the same way', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 30, pollEvery: 5 }));
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      pad.freeze();
+      await until(() => session.status === 'lost', 'gave up');
+      yes(session.dirty && /stopped answering\. Unplug it, plug it back in/.test(session.problem), session.problem);
+      pad.unplug();
+      yes(await session.connect(new C.PretendTransport(pad)), 'and it carries on after replugging');
+      await until(() => pad.previewing, 'with the changes');
+    });
+    test('Freezing just as something changes is noticed too', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 30, pollEvery: 5 }));
+      pad.freeze(); putA(session); session.follow(2);
+      await until(() => session.status === 'lost', 'gave up');
+      yes(session.dirty && /stopped answering/.test(session.problem), session.problem);
+    });
+    test('Freezing in the middle of a save says so, and never says try again', async () => {
+      const { pad, session } = await open({}, new C.Session({ timeout: 30, pollEvery: 5 }));
+      putA(session);
+      await until(() => session.preview === 'running', 'preview');
+      pad.freeze();
+      const result = await within(session.save());
+      yes(result.ok === false && /not confirmed/.test(result.message) && !/try/i.test(result.message), JSON.stringify(result));
+      same([session.status, session.dirty, session.saving], ['lost', true, false]);
+      yes(/stopped answering/.test(session.problem), session.problem);
+    });
+    test('Connecting to a frozen controller gives up and says to replug', async () => {
+      const pad = new C.PretendController(), session = new C.Session({ timeout: 30, pollEvery: 5 });
+      pad.freeze();
+      same(await within(session.connect(new C.PretendTransport(pad))), false);
+      yes(session.status === 'idle' && /unplug it and plug it back in/.test(session.problem), `${session.status}: ${session.problem}`);
+    });
+    for (const [when, command] of [['reading the setup', CMD.GET_CONFIG], ['asking which firmware it is', CMD.GET_LINK_INFO]]) {
+      test(`Freezing while ${when} is not taken for other firmware`, async () => {
+        const pad = new C.PretendController(), session = new C.Session({ timeout: 30, pollEvery: 5 }), hear = pad.hear;
+        pad.hear = function (bytes) { if (C.cobsDecode(bytes.slice(0, -1))?.[0] === command) this.freeze(); else hear.call(this, bytes); };
+        same(await within(session.connect(new C.PretendTransport(pad))), false);
+        yes(/(answered at first, then stopped|stopped answering)\. Unplug it/.test(session.problem), session.problem);
+        pad.hear = hear; pad.unplug();
+        yes(await session.connect(new C.PretendTransport(pad)) && session.live && !session.conflict, 'fine after replugging');
+      });
+    }
+  });
+
+  group('Other controllers', test => {
+    test('Older HayBox: load and save only', async () => {
+      const { pad, session, ok } = await open({ kind: 'stock' });
+      yes(ok && !session.live && session.setupMode, 'connected without the live link');
+      putA(session);
+      await C.sleep(40);
+      yes(!pad.log.some(c => c > CMD.GET_LINK_INFO), 'none of the new commands sent');
+      yes((await session.save()).ok, 'saves');
+      await session.loadDefaults();
+      yes(session.dirty && !pad.log.includes(CMD.GET_DEFAULT_CONFIG), 'defaults come from the page');
+    });
+    for (const [how, prepare] of [['stays silent', () => {}], ['answers with an error', pad => { pad.failNext[CMD.GET_LINK_INFO] = 'Unknown command'; }]]) {
+      test(`Rectangle Corner on a Schism, when it ${how} to 0x40`, async () => {
+        const pad = new C.PretendController({ kind: 'rcfw', saved: dec('Config', REAL_SETUP) });
+        prepare(pad);
+        const { session, ok } = await open(pad);
+        same([ok, session.firmware, session.live, session.isSchism, session.setupMode, session.problem], [true, 'other', false, true, true, '']);
+        same(enc('Config', session.draft), REAL_SETUP);
+        yes(pad.log.indexOf(CMD.GET_CONFIG) < pad.log.indexOf(CMD.GET_LINK_INFO), 'its setup is read before the unknown command is sent');
+        putA(session);
+        await C.sleep(40);
+        yes(!pad.log.some(c => c > CMD.GET_LINK_INFO), 'none of the other new commands sent');
+        const { ok: saved, message } = await session.save();
+        yes(saved && /^Saved and checked/.test(message), message);
+        same(pad.flash, enc('Config', session.draft));
+        session.undo();
+        yes((await session.save()).ok, 'saves again');
+        same(pad.flash, REAL_SETUP, 'back to the same bytes');
+      });
+    }
+    test('If the unknown command locks the controller up, its setup is already here', async () => {
+      const pad = new C.PretendController({ kind: 'rcfw', saved: dec('Config', REAL_SETUP) }), hear = pad.hear.bind(pad);
+      pad.hear = bytes => { if (!pad.log.includes(CMD.GET_LINK_INFO)) hear(bytes); };
+      const { session, ok } = await open(pad);
+      same([ok, session.status], [false, 'lost']);
+      yes(/stopped answering\. Unplug it/.test(session.problem), session.problem);
+      same(enc('Config', session.draft), REAL_SETUP, 'to look at and back up');
+      putA(session); yes(session.dirty, 'and even to change');
+    });
+    test('One lost packet does not make our firmware look like someone else\'s', async () => {
+      const pad = new C.PretendController(); pad.muteNext[CMD.GET_LINK_INFO] = 1;
+      const { session } = await open(pad);
+      same([session.firmware, session.live], ['ours', true]);
+    });
+    test('Whose firmware it is never depends on the device name', async () => {
+      for (const [kind, firmware, isSchism] of [['schism', 'ours', true], ['setup', 'ours', true], ['variant', 'ours', true], ['other', 'ours', false], ['stock', 'stock', true], ['rcfw', 'other', true]]) {
+        const { session } = await open({ kind });
+        same([kind, session.firmware, session.isSchism], [kind, firmware, isSchism]);
+        await session.disconnect();
+      }
+    });
+    test('Older HayBox in normal play: says how to reach setup mode', async () => {
+      const { session, ok } = await open({ kind: 'play' }, new C.Session({ timeout: 80 }));
+      yes(!ok && /hold MB1 \(Start on the standard layout\)/.test(session.problem), session.problem);
+      same(session.status, 'idle');
+    });
+    test('A different HayBox controller is not drawn as a Schism', async () => {
+      const { session } = await open({ kind: 'other' });
+      yes(session.live && !session.isSchism && session.physicalIds.includes(BTN.MB2) && session.physicalIds.length >= 23, 'its own button list');
+    });
+    test('Setup mode: no profile in use, presses still shown', async () => {
+      let last; const session = new C.Session({ timeout: 150, pollEvery: 5, oninputs: i => { last = i; } });
+      const { pad } = await open({ kind: 'setup' }, session);
+      pad.press(BTN.RT1);
+      await until(() => last && C.inMask(last.logical, BTN.RT1), 'press');
+      same([session.setupMode, session.activeProfile, last.digital, last.lx], [true, -1, 0, 128]);
+    });
+    test('A newer link version falls back to load and save', async () => {
+      const pad = new C.PretendController(), hear = pad.hear.bind(pad);
+      const transport = new C.PretendTransport(pad), deliver = transport.deliver.bind(transport);
+      transport.deliver = pieces => { // answer GET_LINK_INFO as version 9
+        const whole = Uint8Array.from(pieces.flatMap(p => [...p])), d = C.cobsDecode(whole.slice(0, -1));
+        deliver(d?.[0] === CMD.LINK_INFO ? [C.packet(CMD.LINK_INFO, [9, ...d.slice(2)])] : pieces);
+      };
+      const session = new C.Session({ timeout: 150 }); live.push(session);
+      yes(await session.connect(transport), 'connected');
+      yes(!session.live && /newer firmware/.test(session.problem), session.problem);
+      same([session.firmware, session.setupMode], ['newer', false], 'not taken for older firmware');
+    });
+  });
+
+  group('Other controllers\' drawings', test => {
+    /* Copied from config/<name>/config.cpp, and written out so that a wrong table cannot agree with itself. */
+    const names = (prefix, from, to) => Array.from({ length: to - from + 1 }, (x, i) => prefix + (from + i));
+    const plus18 = [...names('LF', 1, 4), 'LT1', 'LT2', 'MB1', ...names('RT', 1, 5), ...names('RF', 1, 6)];
+    const plus20 = [...plus18, 'RF7', 'RF8'];
+    const WIRED = { b0xx_r1: plus18, b0xx_r2: plus20, b0xx_r4: plus20, gccmx: [...plus20, 'MB2', 'MB3'], htangl_v1: [...plus20, 'MB2', 'MB3'] };
+    const at = d => Object.fromEntries(d.switches.map(([name, x, y]) => [name, { x, y: d.yUp ? -y : y }])); // as on screen
+    test('Exactly these controllers are drawn, by device name', () => {
+      same(Object.keys(C.DRAWINGS).sort(), Object.keys(WIRED).sort());
+      for (const name of ['pico', 'smashbox', 'lbx', 'c53', 'gccpcb1', 'arduino_uno', 'constructor', '__proto__', '', undefined]) same(C.drawingFor(name), null, String(name));
+    });
+    test('Each has the buttons its build wires up, once each', () => {
+      for (const [device, wired] of Object.entries(WIRED)) same(C.drawingFor(device).switches.map(row => row[0]).sort(), [...wired].sort(), device);
+    });
+    test('Hands, rows and thumbs are the right way round', () => {
+      for (const [device, d] of Object.entries(C.DRAWINGS)) {
+        const p = at(d), rising = (axis, ...buttons) => buttons.filter(b => p[b]).every((b, i, all) => !i || p[all[i - 1]][axis] < p[b][axis]);
+        yes(rising('x', 'LF4', 'LF3', 'LF2', 'LF1', 'LT1', 'LT2'), `${device}: left hand, pinky to thumb`);
+        yes(rising('x', 'RF1', 'RF2', 'RF3', 'RF4') && rising('x', 'RF5', 'RF6', 'RF7', 'RF8'), `${device}: right hand, index to pinky`);
+        for (const i of [1, 2, 3, 4]) yes(!p[`RF${i + 4}`] || rising('y', `RF${i + 4}`, `RF${i}`), `${device}: RF${i + 4} above RF${i}`);
+        yes(rising('x', 'RT3', 'RT4', 'RT5') && rising('y', 'RT4', 'RT1') && rising('y', 'RT3', 'RT2'), `${device}: C-stick cross`);
+        yes(['LT1', 'LT2', 'RT1'].every(t => p[t].y > Math.max(p.LF4.y, p.LF1.y, p.RF1.y)), `${device}: thumbs below fingers`);
+        yes(!p.MB2 || rising('x', 'MB3', 'MB1', 'MB2'), `${device}: the three in the middle`);
+      }
+    });
+    test('The session lists only the buttons that are drawn', async () => {
+      for (const [device, wired] of Object.entries(WIRED)) {
+        const { session } = await open({ kind: device });
+        same([session.isSchism, session.physicalIds.map(id => C.BUTTON_NAME[id]).sort()], [false, [...wired].sort()], device);
+        await session.disconnect();
+      }
+    });
+  });
+
+  group('Web Serial, with a stand-in port', test => {
+    /** Behaves like a SerialPort. Nothing here touches navigator.serial. */
+    function fakePort(pad) {
+      const port = { opened: null, closed: 0, readable: null, writable: null };
+      const make = () => { port.readable = new ReadableStream({ start(c) { port.feed = c; } }); };
+      port.open = async options => { port.opened = options; make(); port.writable = new WritableStream({ write: b => pad.hear(b) });
+        pad.plugInto({ deliver: pieces => pieces.forEach(p => { try { port.feed.enqueue(p); } catch { /* closed */ } }), dropped: () => { const feed = port.feed; port.readable = null; feed.error(new DOMException('gone', 'NetworkError')); } }); };
+      port.fault = () => { const feed = port.feed; make(); feed.error(new DOMException('line', 'FramingError')); };
+      port.close = async () => { if (port.writable?.locked || port.readable?.locked) throw new TypeError('locked'); port.closed++; pad.letGo(); };
+      return port;
+    }
+    test('Opens at 115200, never the speed that restarts a Pico, and closes cleanly', async () => {
+      const pad = new C.PretendController(), port = fakePort(pad), session = new C.Session({ timeout: 200 });
+      yes(await session.connect(new C.SerialTransport(port)), session.problem);
+      same(port.opened.baudRate, 115200);
+      await session.disconnect();
+      same(port.closed, 1);
+    });
+    test('A line fault does not end the session, unplugging does', async () => {
+      const pad = new C.PretendController(), port = fakePort(pad), session = new C.Session({ timeout: 200, pollEvery: 5 });
+      await session.connect(new C.SerialTransport(port));
+      port.fault();
+      putA(session);
+      await until(() => pad.previewing, 'still works after the fault');
+      pad.port.dropped();
+      await until(() => session.status === 'lost', 'noticed');
+      yes(session.dirty && port.closed === 1, 'draft kept, port released');
+    });
+    test('A port that will not open gives a useful reason', async () => {
+      const session = new C.Session();
+      const port = { open: async () => { throw new DOMException('busy', 'NetworkError'); }, close: async () => {} };
+      same(await session.connect(new C.SerialTransport(port)), false);
+      yes(/could not be opened/.test(session.problem), session.problem);
+    });
+  });
+
+  /* --- the page itself, driven by clicking --- */
+  /** The page in a frame. `asSeen`: as anyone gets it, without the controls for testing. */
+  async function page(asSeen) {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = asSeen ? source : source.replace(/<html\b/, '<html data-testing');
+    document.body.append(frame);
+    await new Promise(r => { frame.onload = r; });
+    const doc = frame.contentDocument, errors = [];
+    let focused = true; // the test frame rarely has the real focus
+    doc.hasFocus = () => focused;
+    Object.defineProperty(doc, 'hidden', { configurable: true, get: () => false });
+    frame.contentWindow.addEventListener('error', e => errors.push(e.message));
+    frame.contentWindow.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
+    const el = id => doc.getElementById(id);
+    const tap = (scope, text) => { const b = [...scope.querySelectorAll('button')].find(x => x.textContent.trim().startsWith(text)); if (!b) throw new Error(`no button "${text}"`); if (b.disabled) throw new Error(`"${text}" is disabled`); b.click(); };
+    return { frame, doc, el, tap, errors, cap: n => doc.querySelector(`.cap[data-id=${n}]`), out: n => doc.querySelector(`.out[data-name="${n}"]`),
+      prompt: () => (el('prompt').hidden ? '' : el('prompt').innerText.replace(/\s+/g, ' ')),
+      look(on) { focused = on; frame.contentWindow.dispatchEvent(new Event(on ? 'focus' : 'blur')); },
+      hold(...names) { el('p-hold').click(); for (const n of names) doc.querySelector(`.cap[data-id=${n}]`).click(); el('p-edit').click(); },
+      async letGo() { el('p-release').click(); await until(() => !doc.querySelector('.cap.held'), 'let go'); await C.sleep(40); },
+      async press(n) { this.hold(n); await until(() => doc.querySelector(`.cap[data-id=${n}].held`), `${n} down`); await C.sleep(40); },
+      key(key, init = {}) { (doc.activeElement || doc.body).dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })); },
+      label: n => doc.querySelector(`.cap[data-id=${n}] .act`).textContent.replace('\n', ' '), notes: () => el('notes').textContent,
+      async try(kind) {
+        el('try').click();
+        await until(() => el('who').textContent.startsWith('Pretend controller connected'), 'connected');
+        if (kind) { el('p-kind').value = kind; el('p-kind').dispatchEvent(new Event('change')); await C.sleep(30); }
+      },
+      done() { same(errors, [], 'no errors on the page'); frame.remove(); } };
+  }
+  /* The lists under Holds: [name, what] of every line, and the line that starts with a name. Only what can be seen counts. */
+  const lines = (p, id) => { yes(p.el(id).offsetParent, `${id} is on screen`); return [...p.el(id).children].map(b => [...b.children].map(x => x.textContent)); };
+  const line = (p, id, name) => { const b = [...p.el(id).children].find(x => x.textContent.startsWith(name) || x.children[1].textContent.startsWith(name)); if (!b?.offsetParent) throw new Error(`no line "${name}" in ${id}`); return b; };
+  const deleteRule = (p, name) => { line(p, 'rules', name).focus(); line(p, 'rules', name).click(); p.tap(p.el('prompt'), 'Delete'); };
+  group('The page', test => {
+    const rulesShown = p => [...p.el('rules').children].map(x => [...x.children].map(c => c.textContent).join(': '));
+    test('Holds says that LT2 opens this page, in place of the SNES rule it takes over', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      yes(rulesShown(p).includes('LT2: This page, from the controller'), rulesShown(p).join(' | '));
+      yes(p.el('drive-note').offsetParent && /^Hold only LT2 while plugging in to get this page/.test(p.el('drive-note').textContent), p.el('drive-note').textContent);
+    });
+    test('Giving LT2 alone to another connection says that it no longer opens this page', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      line(p, 'rules', 'RF3').click(); p.tap(p.el('prompt'), 'Delete');
+      line(p, 'rules', 'LT2').click(); p.tap(p.el('prompt'), 'XInput'); p.tap(p.el('prompt'), 'Done');
+      yes(/^LT2 has its own hold here/.test(p.el('drive-note').textContent), p.el('drive-note').textContent);
+      yes(!rulesShown(p).some(x => /This page/.test(x)), rulesShown(p).join(' | '));
+    });
+    test('Older firmware is not said to have the drive', async () => {
+      const p = await page(); await p.try('stock'); p.el('v-holds').click();
+      same(p.el('drive-note').offsetParent, null);
+      yes(rulesShown(p).includes('LT2: SNES, Melee'), rulesShown(p).join(' | '));
+    });
+    test('Starts with a picture of the layout and one way in', async () => {
+      const p = await page();
+      same([p.doc.querySelectorAll('.cap').length, p.el('connect').disabled, p.el('views').hidden, p.el('holds').hidden, p.el('more').hidden, p.el('start').querySelectorAll('button').length], [21, false, true, true, true, 1]);
+      p.done();
+    });
+    const tab = (p, i) => p.el('tabs').children[i];
+    test('Start screen: the profiles are there, and their tabs switch the drawing', async () => {
+      const p = await page(true);
+      same([...p.el('tabs').children].map(x => x.textContent), ['Melee', 'Project M', 'Ultimate', 'Fighting games', 'Rivals of Aether', 'Rivals 2', 'Keyboard']);
+      yes(p.el('profiles').offsetParent && p.el('new').offsetParent && !p.el('new').disabled && p.el('profiles-h').offsetParent, 'named, and New profile with them');
+      same([p.label('RF3'), tab(p, 0).getAttribute('aria-pressed')], ['Z', 'true']);
+      const melee = [...p.doc.querySelectorAll('.cap .act')].map(x => x.textContent).join();
+      tab(p, 3).click();
+      yes([...p.doc.querySelectorAll('.cap .act')].map(x => x.textContent).join() !== melee, 'another layout');
+      yes(/built-in Fighting games profile\. Connect to see your own/.test(p.el('boardnote').textContent), p.el('boardnote').textContent);
+      tab(p, 6).click(); same([p.label('LF4'), tab(p, 6).getAttribute('aria-pressed'), tab(p, 3).getAttribute('aria-pressed')], ['L Shift', 'true', 'false']);
+      same([p.el('ptools').hidden, p.el('views').hidden, p.prompt()], [true, true, '']);
+      p.done();
+    });
+    test('Start screen: Connect and the profiles are in view without scrolling, at any usual size', async () => {
+      const p = await page(true);
+      for (const [w, h] of [[1920, 1080], [1440, 900], [1280, 720], [1100, 700], [1024, 768], [900, 700]]) {
+        p.frame.style.cssText = `position:absolute;left:0;top:0;width:${w}px;height:${h}px;border:0`;
+        for (const id of ['connect', 'new']) { const r = p.el(id).getBoundingClientRect(); yes(r.top >= 0 && r.bottom <= h && r.right <= w, `${id} at ${w} x ${h}: ${Math.round(r.top)} to ${Math.round(r.bottom)}`); }
+        yes(p.doc.documentElement.scrollWidth <= w, `no sideways scrolling at ${w}`);
+      }
+      p.done();
+    });
+    test('Start screen: whatever needs a controller leads to connecting, and to nothing else', async () => {
+      const p = await page(true), only = () => [...p.el('prompt').querySelectorAll('button')].map(b => b.firstChild.textContent);
+      p.el('new').click();
+      yes(/^New profile .*Connect your controller to add one/.test(p.prompt()), p.prompt()); same(only(), ['Cancel', 'Connect controller']);
+      p.key('Escape'); same(p.prompt(), '');
+      p.el('usb-pick').children[1].click();
+      yes(/^Default USB mode .*Connect your controller to change it/.test(p.prompt()), p.prompt()); same(only(), ['Cancel', 'Connect controller']);
+      tab(p, 2).click(); p.cap('RT1').click();
+      yes(/^RT1.*Connect your controller to change it/.test(p.prompt()) && p.cap('RT1').classList.contains('picked'), p.prompt());
+      same(only(), ['Cancel', 'Connect controller']);
+      p.done();
+    });
+    test('Start screen: connecting from that prompt goes on to the new profile, and closing the device list stays', async () => {
+      const p = await page(true), pad = new C.PretendController();
+      let pick = async () => { throw new DOMException('closed', 'NotFoundError'); }; // stands in for the browser's list, so no real port is ever asked for
+      Object.defineProperty(p.frame.contentWindow.navigator, 'serial', { configurable: true, value: { requestPort: () => pick() } });
+      p.el('new').click(); p.tap(p.el('prompt'), 'Connect controller'); await C.sleep(40);
+      yes(/^New profile/.test(p.prompt()), 'still there to pick from');
+      const wire = new C.PretendTransport(pad); // a port with our firmware behind it
+      pick = async () => ({ getInfo: () => ({}), close: () => wire.close(), async open() {
+        await wire.open();
+        this.readable = new ReadableStream({ start: c => { wire.ondata = x => c.enqueue(x); wire.onclose = () => { this.readable = null; c.close(); }; } });
+        this.writable = new WritableStream({ write: x => wire.write(x) });
+      } });
+      p.tap(p.el('prompt'), 'Connect controller');
+      await until(() => /What should it start as/.test(p.prompt()), 'a new profile');
+      yes(/^Schism connected/.test(p.el('who').textContent), p.el('who').textContent);
+      pad.unplug(); await until(() => /unplugged/.test(p.notes()), 'unplugged');
+      p.done();
+    });
+    test('With no way to reach a controller, the prompt makes room for the reason', async () => {
+      const p = await page(true);
+      Object.defineProperty(p.frame.contentWindow, 'navigator', { configurable: true, value: {} });
+      p.el('usb-pick').children[1].click(); yes(/^Default USB mode/.test(p.prompt()), p.prompt());
+      p.tap(p.el('prompt'), 'Connect controller');
+      same(p.prompt(), ''); yes(/Chrome or Edge/.test(p.notes()), p.notes());
+      p.done();
+    });
+    const usb = p => [...p.el('usb-pick').children], usbNow = p => usb(p).filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.children[0].textContent).join();
+    test('USB mode: on the main screen, and it works after saving and replugging', async () => {
+      const p = await page(); same(usbNow(p), '', 'nothing is claimed before connecting');
+      await p.try();
+      same(usb(p).map(b => b.children[0].textContent), ['XInput', 'DInput', 'Switch']);
+      same(usbNow(p), 'XInput'); same(p.el('usb-note').textContent, 'Changes work after saving and plugging in again.');
+      usb(p)[1].click(); p.tap(p.el('prompt'), 'Melee');
+      same([usbNow(p), p.el('state').textContent.startsWith('Unsaved')], ['DInput', true]);
+      same(p.el('usb-note').textContent, 'Save, then unplug it and plug it back in.');
+      p.el('v-holds').click(); same(lines(p, 'bare')[0], ['Computer', 'DInput, Melee'], 'the same setting under Holds follows');
+      p.el('undo').click(); same(usbNow(p), 'XInput'); p.el('redo').click(); same(usbNow(p), 'DInput'); yes(p.el('holds').offsetParent, 'Undo stays on this tab, as the USB mode is on all of them');
+      p.el('save').click(); await until(() => /Unplug it and plug it back in/.test(p.notes()), 'saved');
+      p.el('p-unplug').click(); await until(() => /unplugged/.test(p.notes()), 'unplugged');
+      p.el('p-unplug').click(); await until(() => p.el('p-kind').value === 'dinput' && p.el('who').textContent.startsWith('Pretend controller connected'), 'back over DInput');
+      same(usbNow(p), 'DInput');
+      p.done();
+    });
+    test('USB mode: Switch says how to get back, before it is too late', async () => {
+      const p = await page(); await p.try();
+      usb(p)[2].click(); p.tap(p.el('prompt'), 'Ultimate');
+      yes(p.el('usb-back').offsetParent, 'on screen');
+      yes(/cannot connect to it over Switch\. To get back here, hold MB1 while plugging it in/.test(p.el('usb-back').innerText), p.el('usb-back').innerText);
+      same(p.el('usb-fix').offsetParent, null);
+      p.el('v-holds').click(); deleteRule(p, 'Setup mode'); deleteRule(p, 'DInput'); // every way back
+      yes(/no hold gets you back here/.test(p.el('usb-back').innerText), p.el('usb-back').innerText);
+      p.el('v-more').click(); yes(p.el('usb-fix').offsetParent, 'with a way to fix it'); p.el('usb-fix').click(); p.cap('MB1').click(); p.tap(p.el('prompt'), 'Use this hold'); p.tap(p.el('prompt'), 'Add it');
+      yes(/To get back here, hold MB1/.test(p.el('usb-back').innerText), 'and its button fixes that');
+      usb(p)[0].click(); p.tap(p.el('prompt'), 'Melee'); same(p.el('usb-back').offsetParent, null, 'only for Switch');
+      p.done();
+    });
+    const pickMode = (p, i, profile) => { usb(p)[i].click(); p.tap(p.el('prompt'), profile); }, starts = p => usb(p).map(b => b.children.length && [...b.children].map(x => x.textContent.replace('Starts in ', '')).join(': '));
+    test('USB mode: clicking one asks which profile it starts in', async () => {
+      const p = await page(); await p.try();
+      same(starts(p), ['XInput: Melee', 'DInput: Melee', 'Switch: Ultimate']);
+      usb(p)[0].click(); yes(/^Default USB mode: XInput Which profile should it start in\?/.test(p.prompt()), p.prompt());
+      const offered = () => [...p.el('prompt').querySelectorAll('.starts button')].map(b => b.textContent);
+      same([offered().includes('Keyboard'), p.el('prompt').querySelector('.starts [aria-pressed=true]').textContent], [false, 'Melee'], 'not over XInput');
+      p.key('Escape'); same([p.prompt(), p.el('state').textContent], ['', 'Everything is saved'], 'closing it changes nothing');
+      pickMode(p, 0, 'Rivals 2'); same([starts(p), usbNow(p), p.prompt()], [['XInput: Rivals 2', 'DInput: Melee', 'Switch: Ultimate'], 'XInput', '']);
+      usb(p)[1].click(); yes(offered().includes('Keyboard') && /with RF3 held is set under Holds/.test(p.prompt()), p.prompt()); p.key('Escape');
+      pickMode(p, 1, 'Keyboard'); same([starts(p), usbNow(p)], [['XInput: Rivals 2', 'DInput: Keyboard', 'Switch: Ultimate'], 'DInput']);
+      p.el('v-holds').click(); same([lines(p, 'bare')[0], [...line(p, 'rules', 'RF3').children].map(x => x.textContent)], [['Computer', 'DInput, Keyboard'], ['RF3', 'DInput, Melee']], 'the hold keeps its own');
+      p.el('save').click(); await until(() => /Unplug it and plug it back in/.test(p.notes()), 'saved');
+      p.el('p-unplug').click(); await until(() => /unplugged/.test(p.notes()), 'unplugged');
+      p.el('p-unplug').click(); await until(() => p.el('p-kind').value === 'dinput' && p.el('who').textContent.startsWith('Pretend controller connected'), 'back over DInput');
+      await until(() => /Keyboard.*in use/.test([...p.el('tabs').children].map(x => x.textContent).join()), 'and it starts in Keyboard');
+      p.done();
+    });
+    test('USB mode: with all 10 rules in use it says what to do', async () => {
+      const full = C.builtInConfig(); full.communication_backend_configs.splice(2, 1);
+      while (full.communication_backend_configs.length < 10) C.addRule(full, [BTN.RF1, C.SCHISM_IDS[full.communication_backend_configs.length + 2]], 3, 1);
+      const p = await page(); await p.try();
+      const file = new File([C.toBackup(full, null, new Date())], 'x.json'), data = new DataTransfer(); data.items.add(file);
+      p.el('restore').files = data.files; p.el('restore').dispatchEvent(new Event('change'));
+      await until(() => /backup is loaded/.test(p.notes()), 'restored');
+      usb(p)[2].click(); p.tap(p.el('prompt'), 'Ultimate');
+      yes(/holds 10 plug-in rules.*Delete one under Holds/.test(p.notes()) && usbNow(p) === 'XInput', p.notes());
+      p.done();
+    });
+    test('A frozen controller: the page says it stopped answering and what to do', async () => {
+      const p = await page(); await p.try();
+      p.cap('RF3').click(); p.out('A').click(); p.tap(p.el('prompt'), 'Swap');
+      await until(() => /running/.test(p.el('state').textContent), 'preview');
+      p.el('p-freeze').click();
+      await until(() => p.notes(), 'a word about it', 8000);
+      yes(/stopped answering\. Unplug it, plug it back in, then connect\. Your changes are still here/.test(p.notes()), p.notes());
+      same([p.el('who').textContent, p.label('RF3')], ['No controller connected', 'A']);
+      p.el('p-unplug').click(); await until(() => /running/.test(p.el('state').textContent), 'carries on');
+      p.done();
+    });
+    test('Press a button on the controller, pick its output, done', async () => {
+      const p = await page(); await p.try();
+      same([p.el('aside-h').textContent, p.prompt()], ['Press or click a button to change it', '']);
+      await p.press('LT3');
+      yes(/^LT3 Does D-pad layer now/.test(p.prompt().replace(' Cancel', '')), p.prompt());
+      same([p.out('D-pad layer').getAttribute('aria-current'), p.out('A').getAttribute('aria-current')], ['true', null]);
+      same([p.out('A').querySelector('small').textContent, p.out('D-pad Up').querySelector('small').textContent], ['RT1', 'not used']);
+      yes(/on RT1/.test(p.out('A').getAttribute('aria-label')), 'read out in full');
+      p.out('D-pad Up').click();
+      same([p.prompt(), p.label('LT3'), p.el('state').textContent.startsWith('Unsaved')], ['', 'D-pad Up', true]);
+      yes(p.cap('LT3').classList.contains('edited'), 'marked as changed');
+      p.done();
+    });
+    test('Clicking the drawing opens the same prompt, and a taken output can be swapped', async () => {
+      const p = await page(); await p.try();
+      p.cap('RF3').click(); p.out('A').click();
+      yes(/^A is on RT1 now/.test(p.prompt()), p.prompt());
+      p.tap(p.el('prompt'), 'Swap');
+      same([p.prompt(), p.label('RF3'), p.label('RT1')], ['', 'A', 'Z']);
+      p.el('undo').click();
+      same([p.label('RF3'), p.label('RT1'), p.el('state').textContent], ['Z', 'A', 'Everything is saved']);
+      p.done();
+    });
+    test('A taken output can also be moved, put on both, or left alone', async () => {
+      const p = await page(); await p.try();
+      const ask = () => { p.cap('RF3').click(); p.out('A').click(); };
+      ask(); p.tap(p.el('prompt'), 'Move');
+      same([p.label('RF3'), p.label('RT1')], ['A', 'Off']);
+      p.el('undo').click(); ask(); p.tap(p.el('prompt'), 'Have it on both');
+      same([p.label('RF3'), p.label('RT1')], ['A', 'A']);
+      p.el('undo').click(); ask(); p.tap(p.el('prompt'), 'Back');
+      yes(p.out('Z').getAttribute('aria-current') === 'true', 'back at the outputs of the same button');
+      p.out('Z').click();
+      same([p.prompt(), p.label('RF3'), p.el('state').textContent], ['', 'Z', 'Everything is saved'], 'picking what it does already changes nothing');
+      p.done();
+    });
+    test('Turn it off, and back to standard', async () => {
+      const p = await page(); await p.try();
+      p.cap('RF3').click(); p.tap(p.el('prompt'), 'Turn it off');
+      same(p.label('RF3'), 'Off');
+      p.cap('RF3').click();
+      yes(![...p.el('prompt').querySelectorAll('button')].some(b => b.textContent === 'Turn it off'), 'not offered twice');
+      p.tap(p.el('prompt'), 'Back to standard (Z)');
+      same([p.label('RF3'), p.el('state').textContent], ['Z', 'Everything is saved']);
+      p.done();
+    });
+    test('A second finger is ignored until everything is let go', async () => {
+      const p = await page(); await p.try();
+      await p.press('RF3'); await p.press('LT3');
+      yes(/^RF3/.test(p.prompt()), p.prompt());
+      await p.letGo();
+      yes(/^RF3/.test(p.prompt()), 'still open after letting go');
+      await p.press('LT3');
+      yes(/^LT3/.test(p.prompt()), 'a new press moves it');
+      p.done();
+    });
+    test('No prompt while someone is playing in another window', async () => {
+      const p = await page(); await p.try();
+      p.look(false); await p.press('RF3');
+      same([p.prompt(), p.el('aside-h').textContent], ['', 'Click this page, then press any button']);
+      p.look(true); await C.sleep(60);
+      same(p.prompt(), '', 'coming back with a button down does not open one either');
+      await p.letGo(); await p.press('RF3');
+      yes(p.prompt(), 'the next press does');
+      p.done();
+    });
+    test('In Test, presses only light up and show what the game gets', async () => {
+      const p = await page(); await p.try();
+      p.el('m-test').click();
+      same([p.el('live').hidden, p.el('m-test').getAttribute('aria-pressed')], [false, 'true']);
+      await p.press('RT1');
+      same(p.prompt(), '');
+      yes(p.doc.querySelector('.digits [data-out].on')?.textContent === 'A', 'A lights up');
+      await p.letGo(); p.el('m-remap').click();
+      same(p.el('live').hidden, true);
+      await p.press('RT1');
+      yes(p.prompt(), 'and Remap asks again');
+      p.done();
+    });
+    test('Test shows the sticks in Melee\'s scale and as XInput sends them, each only while it is true', async () => {
+      const p = await page(); await p.try(); p.el('m-test').click();
+      const under = id => [...p.el(id).querySelectorAll('.melee, .xinput')].filter(x => x.offsetParent).map(x => x.textContent);
+      await until(() => under('ls')[0] === 'Melee: 0.0000, 0.0000', 'at rest'); same([under('ls')[1], under('rs')], ['XInput: 128, 128', ['Melee: 0.0000, 0.0000', 'XInput: 128, 128']]);
+      p.hold('LF3'); await until(() => under('ls')[0] === 'Melee: -1.0000, 0.0000', 'full left'); same(under('ls')[1], 'XInput: -20432, 128');
+      await p.letGo(); p.hold('RT4'); await until(() => under('rs')[0] === 'Melee: 0.0000, 1.0000', 'C-Up'); same(under('rs')[1], 'XInput: 128, 20688');
+      await p.letGo(); p.tap(p.el('tabs'), 'Ultimate'); await until(() => /in use/.test(p.doc.querySelector('#tabs [aria-pressed=true]').textContent), 'Ultimate runs');
+      same([under('ls'), under('rs')], [['XInput: 128, 128'], ['XInput: 128, 128']], 'another game has another scale');
+      p.el('p-kind').value = 'dinput'; p.el('p-kind').dispatchEvent(new Event('change')); await until(() => p.el('who').textContent.startsWith('Pretend controller connected') && !p.el('modes').hidden, 'over DInput'); p.el('m-test').click();
+      await until(() => under('ls').join() === 'Melee: 0.0000, 0.0000', 'no XInput numbers over DInput'); same(under('rs'), ['Melee: 0.0000, 0.0000']);
+      p.done();
+    });
+    test('Switching profile with its hold shows that profile instead of a prompt', async () => {
+      const p = await page(); await p.try();
+      await p.press('LT1');
+      yes(p.prompt(), 'the first button of the hold opens a prompt');
+      p.hold('MB1', 'LF2'); // the rest of the Ultimate hold
+      await until(() => !p.prompt(), 'closed');
+      yes(/^Ultimate/.test(p.doc.querySelector('#profiles [aria-pressed=true], #profiles [aria-current=true]').textContent), 'Ultimate is shown');
+      p.done();
+    });
+    test('The prompt is in view at every window size, wherever the page is scrolled', async () => {
+      const p = await page(); await p.try();
+      for (const [w, h] of [[1920, 1080], [1280, 720], [1366, 600], [1024, 768], [900, 500], [768, 1024], [390, 760], [360, 640]]) {
+        Object.assign(p.frame.style, { width: `${w}px`, height: `${h}px`, border: 0 });
+        const win = p.frame.contentWindow;
+        win.scrollTo(0, 99999);
+        for (const n of ['RF3', 'LT3']) {
+          p.cap(n).click();
+          const box = p.el('prompt').getBoundingClientRect();
+          yes(box.top >= 0 && box.left >= 0 && box.bottom <= h + 1 && box.right <= w + 1, `inside ${w} by ${h}: ${JSON.stringify(box)}`);
+          yes(p.el('prompt').scrollHeight <= p.el('prompt').clientHeight + 1, `no scrolling at ${w} by ${h}: ${p.el('prompt').scrollHeight} in ${p.el('prompt').clientHeight}`);
+          yes(p.el('prompt').scrollWidth <= p.el('prompt').clientWidth, `nor sideways at ${w} by ${h}`);
+          p.key('Escape');
+          same(p.prompt(), '');
+        }
+      }
+      p.done();
+    });
+    test('A missing action warns until it is back', async () => {
+      const p = await page(); await p.try();
+      p.cap('MB1').click(); p.tap(p.el('prompt'), 'Turn it off');
+      yes(/No button does Start.*Press the button you want it on, then pick Start/.test(p.notes()), p.notes());
+      p.cap('LT3').click(); p.out('Start').click();
+      yes(!/No button does Start/.test(p.notes()) && p.label('LT3') === 'Start', 'fixed');
+      p.done();
+    });
+    test('Save, and a failed save', async () => {
+      const p = await page(); await p.try();
+      p.cap('LT3').click(); p.tap(p.el('prompt'), 'Turn it off');
+      p.el('p-fail').click(); p.el('save').click();
+      await until(() => /Not saved/.test(p.notes()), 'failure shown');
+      same([p.label('LT3'), p.el('save').disabled], ['Off', false]);
+      p.el('save').click();
+      await until(() => /Saved and checked/.test(p.notes()), 'saved');
+      same(p.el('state').textContent, 'Everything is saved');
+      p.done();
+    });
+    test('Unplug and plug back in with changes on screen', async () => {
+      const p = await page(); await p.try();
+      p.cap('LT3').click(); p.out('Z').click(); p.tap(p.el('prompt'), 'Have it on both');
+      p.el('p-unplug').click();
+      await until(() => /unplugged/.test(p.notes()), 'told');
+      same([p.label('LT3'), p.el('save').disabled], ['Z', true]);
+      p.el('p-unplug').click();
+      await until(() => p.el('state').textContent === 'Unsaved, running on the controller', 'running again');
+      same(p.label('LT3'), 'Z');
+      p.done();
+    });
+    test('Set a profile hold by pressing it, with a clash and then without', async () => {
+      const p = await page(); await p.try();
+      p.el('v-holds').click(); same(p.cap('LT1').offsetParent, null);
+      line(p, 'profile-holds', 'Melee').click();
+      yes(/Hold for Melee/.test(p.prompt()), p.prompt());
+      p.hold('LT1', 'MB1', 'LF3'); // the Project M hold
+      await until(() => /LF3/.test(p.prompt()), 'shown while down');
+      await p.letGo();
+      await until(() => /Project M has the same hold/.test(p.prompt()), 'clash shown');
+      p.hold('LT1', 'MB1', 'RF4'); await C.sleep(60); await p.letGo();
+      await until(() => !p.prompt(), 'set');
+      same(lines(p, 'profile-holds')[0], ['Melee', 'RF4 + LT1 + MB1']);
+      yes(/^Melee: RF4, LT1 and/.test(line(p, 'profile-holds', 'Melee').getAttribute('aria-label')), 'in full for a screen reader');
+      p.done();
+    });
+    test('Holds: the drawing comes up to click a hold in, then the lists are back', async () => {
+      const p = await page(); await p.try();
+      p.el('v-holds').click(); line(p, 'profile-holds', 'Ultimate').focus(); line(p, 'profile-holds', 'Ultimate').click();
+      yes(p.cap('RF4').offsetParent && !p.cap('RF4').disabled, 'the drawing'); same([p.el('holds').offsetParent, p.el('aside').offsetParent], [null, null]);
+      for (const n of ['RF4', 'LT2', 'RF1', 'RF1']) p.cap(n).click(); // the last one takes RF1 out again
+      p.tap(p.el('prompt'), 'Use this hold');
+      same([p.prompt(), p.cap('RF4').offsetParent, lines(p, 'profile-holds')[2]], ['', null, ['Ultimate', 'RF4 + LT2']]);
+      same(p.doc.activeElement, line(p, 'profile-holds', 'Ultimate'), 'and so is the focus');
+      line(p, 'profile-holds', 'Ultimate').click(); p.key('Escape'); yes(p.el('holds').offsetParent, 'after Escape too');
+      line(p, 'profile-holds', 'Ultimate').click(); p.tap(p.el('prompt'), 'Remove the hold');
+      same(lines(p, 'profile-holds')[2], ['Ultimate', 'No hold']);
+      p.done();
+    });
+    test('On a phone, setting a hold brings the drawing into view, and then goes back to the same line', async () => {
+      const p = await page(), win = p.frame.contentWindow; Object.assign(p.frame.style, { width: '390px', height: '700px', border: 0 }); await p.try(); p.el('v-holds').click();
+      line(p, 'rules', 'DInput').scrollIntoView({ block: 'center' }); const at = win.scrollY; yes(at > 300, `scrolled down (${at})`);
+      line(p, 'rules', 'DInput').click(); p.tap(p.el('prompt'), 'Change the buttons');
+      const stage = p.el('stage').getBoundingClientRect().top; yes(stage >= 0 && stage <= 100, `the drawing starts at the top: ${stage}`);
+      const top = p.cap('LF4').getBoundingClientRect(), sheet = p.el('prompt').getBoundingClientRect(); yes(top.top >= 0 && top.bottom < sheet.top, `the first buttons are in view: ${top.top} to ${top.bottom}, prompt from ${sheet.top}`);
+      p.key('Escape'); yes(Math.abs(win.scrollY - at) < 2, `back at ${win.scrollY}, was ${at}`);
+      p.done();
+    });
+    test('Three tabs: Buttons first, and what is on each', async () => {
+      const p = await page(); await p.try();
+      const all = ['usb', 'save', 'undo', 'redo', 'revert', 'profiles', 'ptools', 'board', 'modes', 'holds', 'more'], on = () => all.filter(id => p.el(id).offsetParent), always = ['usb', 'save', 'undo', 'redo', 'revert'];
+      same([p.el('v-buttons').getAttribute('aria-current'), on()], ['true', [...always, 'profiles', 'ptools', 'board', 'modes']]);
+      p.el('v-holds').click(); same([p.el('v-holds').getAttribute('aria-current'), p.el('v-buttons').getAttribute('aria-current'), on()], ['true', null, [...always, 'holds']]);
+      p.el('v-more').click(); same(on(), [...always, 'more']);
+      yes(p.el('backup').offsetParent && p.el('pairs').offsetParent, 'backups and SOCD');
+      p.el('v-buttons').click(); yes(p.el('board').offsetParent, 'and back');
+      p.done();
+    });
+    test('A press on the controller only asks on the Buttons tab', async () => {
+      const p = await page(); await p.try();
+      for (const tab of ['v-holds', 'v-more']) {
+        p.el(tab).click(); await p.press('RT1'); same(p.prompt(), '', tab);
+        p.el('v-buttons').click(); await C.sleep(60); same(p.prompt(), '', 'nor by coming back with it down');
+        await p.letGo();
+      }
+      await p.press('RT1'); yes(/^RT1/.test(p.prompt()), 'here it does');
+      p.done();
+    });
+    test('Undo and Redo open the tab that shows what they changed', async () => {
+      const p = await page(); await p.try();
+      const at = () => p.doc.querySelector('#views [aria-current]').id;
+      p.cap('RF3').click(); p.tap(p.el('prompt'), 'Turn it off');
+      p.el('v-holds').click(); deleteRule(p, 'RF3');
+      p.el('v-more').click(); choose(p.el('pairs').querySelector('select'), 'Neither');
+      pickMode(p, 2, 'Ultimate');
+      const went = []; for (let n = 0; n < 4; n++) { p.el('undo').click(); went.push(at()); }
+      same(went, ['v-more', 'v-more', 'v-holds', 'v-buttons'], 'the USB mode is on every tab, so it stays');
+      p.el('redo').click(); p.el('redo').click(); same(at(), 'v-holds');
+      p.el('v-buttons').click(); pickMode(p, 1, 'Melee'); // RF3 was the only DInput rule, so this adds one
+      p.el('undo').click(); same(at(), 'v-buttons', 'the USB mode again, now with a rule of its own');
+      p.done();
+    });
+    test('Opposite directions: picked for a profile', async () => {
+      const p = await page(); await p.try();
+      p.el('v-more').click();
+      const select = p.el('pairs').querySelector('select');
+      same([select.value, p.el('socd-profile').selectedOptions[0].textContent], ['3', 'Melee']);
+      choose(select, 'Neither');
+      yes(p.el('state').textContent.startsWith('Unsaved'), 'changed');
+      choose(p.el('socd-profile'), 'Project M'); same(p.el('pairs').querySelector('select').value, '3', 'another profile has its own');
+      choose(p.el('socd-profile'), 'Keyboard'); same([p.el('pairs').querySelectorAll('select').length, !!p.el('pairs-none').offsetParent], [0, false], 'toggles instead');
+      choose(p.el('socd-profile'), 'Melee'); same(p.el('pairs').querySelector('select').value, '1');
+      p.done();
+    });
+    test('Keyboard profile: a toggle with a tooltip lets two opposites be held together', async () => {
+      const p = await page(); await p.try();
+      p.tap(p.el('tabs'), 'Keyboard'); p.el('v-more').click();
+      const rows = () => [...p.el('pairs').children], said = () => rows().map(r => [r.querySelector('label').textContent, r.querySelector('input').checked]);
+      same(said(), [['A (LF3) and D (LF1) are opposites', true], ['W (LT1) and ↑ (RT4) are opposites', true]]);
+      const tip = rows()[1].querySelector('.tip'); // it opens on hover or focus, which a test page in the background never gets
+      yes(tip.tabIndex === 0 && /SOCD.*only the newest one counts\. Off: both count/.test(tip.dataset.tip) && tip.getAttribute('aria-label') === tip.dataset.tip, tip.dataset.tip);
+      rows()[1].querySelector('input').click();
+      same(said().map(x => x[1]), [true, false]); yes(p.el('state').textContent.startsWith('Unsaved'), 'changed');
+      p.el('undo').click(); same(said().map(x => x[1]), [true, true]); p.el('redo').click();
+      p.el('save').click(); await until(() => p.el('state').textContent === 'Everything is saved', 'saved');
+      same(said().map(x => x[1]), [true, false]);
+      choose(p.el('socd-profile'), 'Melee'); same(p.el('pairs').querySelectorAll('select').length, 4, 'other profiles keep their lists');
+      p.el('v-buttons').click(); p.tap(p.el('tabs'), 'Keyboard'); p.cap('LT1').click(); p.key('b', { code: 'KeyB' }); p.el('v-more').click();
+      yes(/^B \(LT1\) and/.test(said()[1][0]), said()[1][0]);
+      p.done();
+    });
+    test('Back up, change things, restore, undo', async () => {
+      const p = await page(); await p.try();
+      p.cap('LT3').click(); p.tap(p.el('prompt'), 'Turn it off');
+      const { URL, HTMLAnchorElement } = p.frame.contentWindow;
+      let blob, name; const make = URL.createObjectURL;
+      URL.createObjectURL = b => { blob = b; return make.call(URL, b); };
+      HTMLAnchorElement.prototype.click = function () { name = this.download; };
+      p.el('backup').click();
+      yes(/^schism-backup-\d{4}-\d\d-\d\d\.json$/.test(name), `file name ${name}`);
+      p.el('undo').click();
+      same(p.label('LT3'), 'D-pad layer');
+      const give = async text => { const t = new p.frame.contentWindow.DataTransfer(); t.items.add(new p.frame.contentWindow.File([text], 'b.json'));
+        p.el('restore').files = t.files; p.el('restore').dispatchEvent(new Event('change')); };
+      await give('not a backup');
+      await until(() => /not a remapper backup/.test(p.notes()), 'refused');
+      same(p.label('LT3'), 'D-pad layer', 'nothing changed');
+      await give(await blob.text());
+      await until(() => p.label('LT3') === 'Off', 'restored');
+      yes(p.el('state').textContent.startsWith('Unsaved') && !p.el('undo').disabled, 'as an unsaved change that can be undone');
+      p.done();
+    });
+    test('Keyboard focus is never dropped to the top of the page', async () => {
+      const p = await page(); await p.try();
+      const at = () => p.doc.activeElement.dataset.id || p.doc.activeElement.dataset.name || p.doc.activeElement.textContent;
+      p.cap('RF3').focus(); p.cap('RF3').click();
+      same(p.doc.activeElement.id, 'prompt', 'the prompt has it, not one of its buttons, so a stray Enter picks nothing');
+      p.out('A').focus(); p.out('A').click();
+      yes(at().startsWith('Swap'), `question has focus, not ${at()}`);
+      p.tap(p.el('prompt'), 'Swap'); same(at(), 'RF3');
+      p.cap('RF1').focus(); p.cap('RF1').click(); p.out('A').focus();
+      p.key('Escape');
+      same([at(), p.prompt()], ['RF1', ''], 'after Escape');
+      p.done();
+    });
+    test('A keyboard profile over XInput can be changed, and the page says how to try it', async () => {
+      const p = await page(); await p.try();
+      p.tap(p.el('profiles'), 'Keyboard');
+      same([p.label('LF4'), p.label('LT3')], ['L Shift', '.']);
+      await until(() => /only work over DInput.*hold RF3/.test(p.notes()), 'says why the controller cannot follow, and what to do');
+      p.done();
+    });
+    test('Older HayBox and other controllers explain themselves', async () => {
+      const p = await page(); await p.try('stock');
+      await until(() => /older firmware/.test(p.notes()), 'stock note');
+      p.cap('LT3').click();
+      same([p.el('modes').hidden, p.label('LT3'), !!p.out('D-pad layer'), p.el('aside-h').textContent], [true, 'None', false, 'Click a button to change it']);
+      p.el('p-kind').value = 'other'; p.el('p-kind').dispatchEvent(new Event('change'));
+      await until(() => /no picture of it/.test(p.notes()), 'other note');
+      yes(p.el('board').classList.contains('grid') && p.cap('MB2'), 'a plain grid with its own buttons');
+      p.done();
+    });
+    test('A Schism build with another name is drawn and named like any Schism', async () => {
+      const seen = async kind => {
+        const p = await page(); await p.try(kind); await until(() => p.el('who').textContent.startsWith('Pretend controller connected') && !p.el('views').hidden, kind);
+        const now = [p.el('board').className, p.doc.querySelectorAll('.board .module').length, [...p.doc.querySelectorAll('.cap')].map(c => c.getAttribute('aria-label')), p.notes()];
+        p.el('v-holds').click(); p.el('rule-add').click(); p.cap('LT3').click(); p.tap(p.el('prompt'), 'Use this hold'); now.push(p.prompt());
+        p.done(); return now;
+      };
+      const [plain, variant] = [await seen('schism'), await seen('variant')];
+      same(variant, plain); same([plain[0], plain[1], plain[3]], ['board', 3, '']); yes(/starts the bootloader/.test(plain[4]), 'its bootloader button too');
+    });
+    test('A backup from another Schism build is not called a different controller', async () => {
+      const p = await page(); await p.try('variant');
+      const win = p.frame.contentWindow, give = async (device_name, done) => { const t = new win.DataTransfer();
+        t.items.add(new win.File([C.toBackup(dec('Config', REAL_SETUP), { firmware_name: 'HayBox', firmware_version: 'x', device_name })], 'b.json'));
+        p.el('restore').files = t.files; p.el('restore').dispatchEvent(new Event('change')); await until(done, device_name); };
+      await give('schism', () => /The backup is loaded/.test(p.notes())); yes(!/made with/.test(p.notes()), p.notes());
+      await give('pico', () => /made with a "pico"/.test(p.notes()));
+      p.done();
+    });
+    test('Buttons go by HayBox\'s numbers everywhere, never by finger or direction', async () => {
+      const p = await page(), words = /\b(left|right|[LR]) (index|middle|ring|pinky|thumb)\b|\bspot\b|switch ID/i;
+      const numbers = what => { for (const cap of p.doc.querySelectorAll('.cap')) same([cap.children[1].textContent, cap.title], [cap.dataset.id, cap.dataset.id], what); };
+      const said = () => p.doc.body.innerText + [...p.doc.querySelectorAll('[title], [aria-label]')].map(e => ` ${e.title} ${e.getAttribute('aria-label') || ''}`).join('');
+      numbers('before connecting');
+      for (const kind of ['schism', 'gccmx', 'b0xx_r2', 'other']) {
+        await p.try(kind);
+        numbers(kind);
+        p.cap('RF1').click(); yes(/^RF1/.test(p.prompt()), p.prompt()); yes(!words.test(said()), `${kind}, prompt: ${said().match(words)}`);
+        for (const tab of ['v-holds', 'v-more']) { p.el(tab).click(); yes(!words.test(said()), `${kind}, ${tab}: ${said().match(words)}`); }
+      }
+      p.done();
+    });
+    test('A controller with a drawing: its own buttons, none on top of another, wide and narrow', async () => {
+      const p = await page();
+      await p.try('b0xx_r2');
+      for (const [kind, count] of [['b0xx_r2', 20], ['b0xx_r1', 18], ['b0xx_r4', 20], ['gccmx', 22], ['htangl_v1', 22]]) {
+        p.el('p-kind').value = kind; p.el('p-kind').dispatchEvent(new Event('change'));
+        await until(() => p.doc.querySelectorAll('.board .cap').length === count && p.el('who').textContent.startsWith('Pretend controller connected'), kind);
+        same([p.el('board').className, p.el('p-kind').value, p.notes()], ['board', kind, ''], kind);
+        for (const width of [1200, 390]) {
+          p.frame.style.width = `${width}px`;
+          const caps = [...p.doc.querySelectorAll('.board .cap')], board = p.el('board').getBoundingClientRect();
+          const round = caps.map(c => { const r = c.getBoundingClientRect(); return { n: c.dataset.id, x: r.x + r.width / 2, y: r.y + r.height / 2, d: r.width, r }; });
+          for (const [i, a] of round.entries()) {
+            yes(a.d > 24 && a.r.left >= board.left && a.r.right <= board.right, `${kind} ${a.n} at ${width}: big enough and on the board`);
+            for (const b of round.slice(i + 1)) yes(Math.hypot(a.x - b.x, a.y - b.y) > (a.d + b.d) / 2, `${kind} at ${width}: ${a.n} and ${b.n} overlap`);
+          }
+        }
+        p.frame.style.width = '';
+      }
+      p.cap('RF5').click();
+      await until(() => p.prompt().startsWith('RF5'), `the prompt names the place: ${p.prompt()}`);
+      p.done();
+    });
+    test('Rectangle Corner on a Schism: drawn, with a warning about the names', async () => {
+      const p = await page(); await p.try('rcfw');
+      await until(() => /other firmware \(schism-RCFW-1\.3\.0\)/.test(p.notes()), 'warning');
+      yes(/names here may not match/.test(p.notes()) && !/older firmware/.test(p.notes()), p.notes());
+      same([p.doc.querySelectorAll('.board .cap').length, p.el('board').classList.contains('grid'), p.el('modes').hidden], [21, false, true]);
+      p.cap('LT3').click();
+      same([p.label('RT1'), p.label('LT3'), !!p.out('D-pad layer')], ['A', '?', false]);
+      yes(/something unknown/.test(p.prompt()), 'does not claim it does nothing');
+      p.out('A').click(); p.tap(p.el('prompt'), 'Swap');
+      same([p.label('LT3'), p.label('RT1')], ['A', '?'], 'the unknown action moves, it is not lost');
+      p.el('defaults').click();
+      await until(() => /not the one that came with/.test(p.notes()), 'says whose defaults these are');
+      p.done();
+    });
+    test('A backup from other firmware says so when restored', async () => {
+      const p = await page(); await p.try();
+      const win = p.frame.contentWindow, t = new win.DataTransfer();
+      t.items.add(new win.File([C.toBackup(dec('Config', REAL_SETUP), { firmware_name: 'schism-RCFW-1.3.0', firmware_version: '1.3.0', device_name: 'schism' })], 'b.json'));
+      p.el('restore').files = t.files; p.el('restore').dispatchEvent(new Event('change'));
+      await until(() => /made with other firmware \(schism-RCFW-1\.3\.0\)/.test(p.notes()), 'said so');
+      p.done();
+    });
+    /* --- without a controller --- */
+    const seenText = p => `${p.doc.title} ${p.doc.body.innerText} ${[...p.doc.querySelectorAll('[aria-label], [title]')].filter(e => e.offsetParent).map(e => `${e.title} ${e.getAttribute('aria-label')}`)}`;
+    test('Without ?test there is no pretend controller: not on screen, and not by any other way', async () => {
+      const p = await page(true);
+      const clean = where => { yes(!/pretend|demo/i.test(seenText(p)), `${where}: ${seenText(p)}`); same(p.el('pretend').offsetParent, null); };
+      clean('at the start');
+      for (const b of [p.el('new'), p.el('usb-pick').children[0], p.cap('RF3')]) { b.click(); clean('in a prompt'); p.key('Escape'); }
+      p.el('try').click(); p.el('p-kind').dispatchEvent(new Event('change')); await C.sleep(60);
+      same([p.el('start').hidden, p.el('views').hidden, p.el('who').textContent], [false, true, 'No controller connected'], 'its hidden controls do nothing');
+      p.done();
+    });
+    test('Without live presses, holds are set by clicking the buttons one by one', async () => {
+      const p = await page(); await p.try('stock');
+      p.el('v-holds').click(); line(p, 'profile-holds', 'Melee').click();
+      yes(/Click the buttons in the drawing/.test(p.prompt()) && !/Press the buttons/.test(p.prompt()), p.prompt());
+      for (const n of ['LT2', 'RF4']) p.cap(n).click();
+      p.tap(p.el('prompt'), 'Use this hold');
+      same(lines(p, 'profile-holds')[0], ['Melee', 'RF4 + LT2']);
+      p.el('rule-add').click(); p.cap('RF4').click(); p.tap(p.el('prompt'), 'Use this hold'); p.tap(p.el('prompt'), 'Add it');
+      same([...line(p, 'rules', 'RF4').children].map(x => x.textContent), ['RF4', 'DInput, Melee'], 'a plug-in hold too');
+      p.done();
+    });
+    /* --- profiles --- */
+    const tabs = p => [...p.el('tabs').children].map(b => b.firstChild.textContent);
+    const shown = p => p.doc.querySelector('#tabs [aria-pressed=true]').firstChild.textContent;
+    const enter = async (p, text) => { const f = p.el('prompt').querySelector('input'); f.value = text; f.dispatchEvent(new Event('input')); p.el('prompt').querySelector('form').requestSubmit(); await C.sleep(0); return f.value; };
+    test('New profile: pick a game, name it, and it is open and running', async () => {
+      const p = await page(); await p.try();
+      p.el('new').click(); p.tap(p.el('prompt'), 'Ultimate');
+      same([p.doc.activeElement.value, p.doc.activeElement.selectionEnd], ['Ultimate 2', 10], 'a name to accept or type over');
+      await enter(p, 'Tournament');
+      same([p.prompt(), shown(p), tabs(p).length], ['', 'Tournament', 8]);
+      await until(() => /in use/.test(p.doc.querySelector('#tabs [aria-pressed=true]').textContent), 'the controller plays it');
+      yes(/Tournament is ready.*no hold yet/.test(p.notes()), p.notes());
+      p.el('undo').click(); same([shown(p), tabs(p).length], ['Melee', 7]);
+      p.el('redo').click(); same(shown(p), 'Tournament', 'redo opens it again');
+      p.el('v-holds').click(); same(lines(p, 'profile-holds')[7], ['Tournament', 'No hold']); same(p.el('holds-tag').hidden, true, 'which is no mistake');
+      line(p, 'profile-holds', 'Tournament').click();
+      p.hold('LT2', 'RF4'); await C.sleep(60); await p.letGo();
+      await until(() => !p.prompt(), 'hold set'); same(lines(p, 'profile-holds')[7], ['Tournament', 'RF4 + LT2']);
+      p.done();
+    });
+    test('A new profile offers to set its hold right there', async () => {
+      const p = await page(); await p.try();
+      p.el('duplicate').click(); await enter(p, 'Melee B'); p.tap(p.el('notes'), 'Set a hold for it');
+      p.cap('RF4').click(); p.cap('LT2').click(); p.tap(p.el('prompt'), 'Use this hold');
+      p.el('v-holds').click(); same(lines(p, 'profile-holds')[7], ['Melee B', 'RF4 + LT2']);
+      p.done();
+    });
+    test('Duplicate, rename and delete, with undo', async () => {
+      const p = await page(); await p.try();
+      p.cap('RF3').click(); p.tap(p.el('prompt'), 'Turn it off');
+      p.el('duplicate').click(); await enter(p, 'Melee B');
+      same([shown(p), p.label('RF3')], ['Melee B', 'Off'], 'the copy has the change');
+      p.cap('RT1').click(); p.tap(p.el('prompt'), 'Turn it off');
+      p.tap(p.el('tabs'), 'Melee'); same(p.label('RT1'), 'A', 'the original does not follow the copy');
+      p.tap(p.el('tabs'), 'Melee B');
+      p.el('rename').click();
+      same(await enter(p, 'ééééééééééé'), 'éééééééé', 'cut at 17 bytes');
+      same(shown(p), 'éééééééé');
+      p.tap(p.el('tabs'), 'Ultimate'); p.el('delete').click();
+      same([tabs(p).includes('Ultimate'), tabs(p).length], [false, 7]);
+      yes(/Ultimate is deleted\. Plugging in used to start in it\. Now it starts Nintendo Switch in Melee/.test(p.notes()), p.notes());
+      p.tap(p.el('notes'), 'Undo');
+      same([shown(p), tabs(p).length], ['Ultimate', 8]);
+      yes(!/is deleted/.test(p.notes()), 'and the message is gone');
+      p.done();
+    });
+    test('Ten profiles are the most, and the page says so', async () => {
+      const p = await page(); await p.try();
+      for (let n = 0; n < 3; n++) { p.el('duplicate').click(); await enter(p, `Copy ${n}`); }
+      same([tabs(p).length, p.el('new').disabled, p.el('duplicate').disabled, p.el('full').textContent], [10, true, true, 'That is all 10 profiles the controller can hold.']);
+      while (tabs(p).length > 1) p.el('delete').click();
+      same(p.el('delete').disabled, true, 'the last one stays');
+      p.done();
+    });
+    /* --- plug-in holds --- */
+    const rules = p => lines(p, 'rules').map(x => x.join(' | '));
+    const choose = (select, text) => { const o = [...select.options].find(x => x.textContent.startsWith(text)); if (!o) throw new Error(`no option ${text}`); select.value = o.value; select.dispatchEvent(new Event('change', { bubbles: true })); };
+    test('Plug-in rules are one short line each, and open only to be edited', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      same(rules(p), ['RF3 | DInput, Melee', 'RF2 | Switch, Ultimate', 'LT1 | NES, Melee', 'LT2 | This page, from the controller', 'MB1 | Setup mode']);
+      same(lines(p, 'bare'), [['Computer', 'XInput, Melee'], ['GameCube or Wii', 'Melee'], ['N64', 'Melee']]);
+      same(p.el('holds').querySelectorAll('select, input').length, 0, 'no forms');
+      for (const b of p.el('holds').querySelectorAll('.item')) yes(b.offsetHeight <= 46, `one line: ${b.textContent}`);
+      p.done();
+    });
+    test('Add a plug-in hold by pressing it, change it, delete it', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      const before = rules(p), depth = () => { let n = 0; while (!p.el('undo').disabled) { p.el('undo').click(); n++; } while (!p.el('redo').disabled) p.el('redo').click(); return n; };
+      p.el('rule-add').click();
+      p.hold('RF2', 'RF1'); await C.sleep(60); await p.letGo();
+      await until(() => /^Plugging in with RF1 and RF2 held/.test(p.prompt()), 'asks what it does');
+      p.tap(p.el('prompt'), 'Nintendo Switch'); p.tap(p.el('prompt'), 'Rivals 2'); p.tap(p.el('prompt'), 'Add it');
+      same(rules(p)[0], 'RF1 + RF2 | Switch, Rivals 2', 'before the shorter RF2, or it would never win');
+      same(rules(p).length, before.length + 1);
+      const first = () => p.el('rules').children[0];
+      first().click(); p.tap(p.el('prompt'), 'XInput'); p.tap(p.el('prompt'), 'Melee'); p.key('Escape');
+      same(rules(p)[0], 'RF1 + RF2 | Switch, Rivals 2', 'Escape changes nothing');
+      first().click(); p.tap(p.el('prompt'), 'Done'); same(depth(), 1, 'nor does Done with nothing picked');
+      first().click(); p.tap(p.el('prompt'), 'XInput'); p.tap(p.el('prompt'), 'Melee'); p.tap(p.el('prompt'), 'Done');
+      same([rules(p)[0], depth()], ['RF1 + RF2 | XInput, Melee', 2], 'both picks in one step');
+      first().click(); p.tap(p.el('prompt'), 'DInput'); p.tap(p.el('prompt'), 'Change the buttons');
+      p.cap('RF4').click(); p.tap(p.el('prompt'), 'Use this hold');
+      same([...line(p, 'rules', 'RF4').children].map(x => x.textContent), ['RF4', 'DInput, Melee'], 'what was picked before is not lost');
+      deleteRule(p, 'RF4');
+      same(rules(p), before); yes(p.doc.activeElement !== p.doc.body, 'the focus is somewhere useful');
+      p.el('undo').click(); p.el('save').click();
+      await until(() => /Saved and checked/.test(p.notes()), 'saved');
+      p.done();
+    });
+    test('Setup mode asks for no profile, and a keyboard profile only shows for DInput', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      line(p, 'rules', 'Setup mode').click(); yes(!/Start in/.test(p.prompt()), p.prompt());
+      p.tap(p.el('prompt'), 'XInput'); yes(/Start in Melee/.test(p.prompt()) && !/Keyboard/.test(p.prompt().split('Start in')[1]), p.prompt());
+      p.tap(p.el('prompt'), 'DInput'); p.tap(p.el('prompt'), 'Keyboard'); p.tap(p.el('prompt'), 'GameCube');
+      p.tap(p.el('prompt'), 'Done'); same([...line(p, 'rules', 'MB1').children].map(x => x.textContent), ['MB1', 'GameCube, Melee'], 'never a profile it cannot run');
+      p.done();
+    });
+    test('A plug-in hold takes two buttons at most, and the same hold twice is pointed out', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      p.el('rule-add').click();
+      p.hold('RF2', 'RF1', 'RF4'); await C.sleep(60); await p.letGo();
+      await until(() => /That was 3 buttons/.test(p.prompt()), 'too many');
+      yes(!/Use it anyway/.test(p.prompt()), 'and not allowed');
+      p.hold('RF3'); await C.sleep(60); await p.letGo();
+      await until(() => /used twice/.test(p.prompt()), 'the DInput hold');
+      p.tap(p.el('prompt'), 'Use it anyway'); p.tap(p.el('prompt'), 'Add it');
+      yes(/RF3 is used twice\. Only the one that connects as DInput works/.test(p.el('rule-notes').textContent), p.el('rule-notes').textContent);
+      same(p.el('holds-tag').hidden, false, 'and marked on the tab');
+      p.el('rule-add').click();
+      p.hold('LT3'); await C.sleep(60); await p.letGo();
+      await until(() => /starts the bootloader/.test(p.prompt()), 'the bootloader button');
+      p.done();
+    });
+    test('Removing the last way into setup mode warns, and leads to a fix', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click();
+      deleteRule(p, 'Setup mode');
+      yes(/No hold starts setup mode/.test(p.el('rule-notes').textContent), p.el('rule-notes').textContent);
+      p.tap(p.el('rule-notes'), 'Add one');
+      p.cap('MB1').click(); p.tap(p.el('prompt'), 'Use this hold');
+      same(p.el('prompt').querySelector('.starts [aria-pressed=true]').textContent.startsWith('Setup mode'), true);
+      p.tap(p.el('prompt'), 'Add it');
+      yes(line(p, 'rules', 'Setup mode') && !p.el('rule-notes').textContent, 'fixed');
+      p.done();
+    });
+    test('A setup that would lock this page out says so on every tab, as Save is on every tab', async () => {
+      const p = await page(); await p.try('stock'); p.el('v-holds').click();
+      deleteRule(p, 'Setup mode');
+      for (const tab of ['v-buttons', 'v-holds', 'v-more']) { p.el(tab).click(); yes(/this page cannot connect to the controller again/.test(p.notes()), tab); }
+      p.tap(p.el('notes'), 'Add one'); p.cap('MB1').click(); p.tap(p.el('prompt'), 'Use this hold'); p.tap(p.el('prompt'), 'Add it');
+      yes(!/cannot connect to the controller again/.test(p.notes()), 'fixed from there');
+      p.done();
+    });
+    test('Two profiles with one hold: said once, and marked on the tab', async () => {
+      const p = await page(); await p.try(); p.el('v-holds').click(); same(p.el('holds-tag').hidden, true);
+      line(p, 'profile-holds', 'Melee').click(); for (const n of ['LT1', 'MB1', 'LF3']) p.cap(n).click();
+      p.tap(p.el('prompt'), 'Use this hold'); p.tap(p.el('prompt'), 'Use it anyway');
+      same([...p.el('hold-notes').children].map(x => x.textContent), ['Melee: Project M has the same hold, so the controller would flip back and forth between the two.']);
+      p.el('v-buttons').click(); yes(p.el('holds-tag').offsetParent, 'seen from the other tabs');
+      p.done();
+    });
+    test('What happens with nothing held can be changed, and works after saving and replugging', async () => {
+      const p = await page(); await p.try();
+      pickMode(p, 1, 'Melee'); p.el('v-holds').click();
+      line(p, 'bare', 'Computer').click(); yes(!/Connect as|Delete/.test(p.prompt()), 'only where it starts, as the type is picked above');
+      p.tap(p.el('prompt'), 'Ultimate'); p.tap(p.el('prompt'), 'Done');
+      line(p, 'bare', 'GameCube').click(); p.tap(p.el('prompt'), 'Project M'); p.tap(p.el('prompt'), 'Done');
+      same(lines(p, 'bare').map(x => x[1]), ['DInput, Ultimate', 'Project M', 'Melee']);
+      p.el('save').click();
+      await until(() => /Unplug it and plug it back in to use the new plug-in settings/.test(p.notes()), 'told to replug');
+      p.el('p-unplug').click(); await until(() => /unplugged/.test(p.notes()), 'unplugged');
+      p.el('p-unplug').click(); await until(() => p.el('p-kind').value === 'dinput', 'now over DInput');
+      await until(() => /in use/.test([...p.el('tabs').children][2].textContent), 'in Ultimate');
+      p.done();
+    });
+    test('Plugging the pretend controller in with buttons held', async () => {
+      const p = await page(); await p.try();
+      p.el('p-unplug').click(); await until(() => /unplugged/.test(p.notes()), 'unplugged');
+      p.hold('RF2'); yes(p.cap('RF2').classList.contains('held'), 'held while unplugged');
+      p.el('p-unplug').click();
+      await until(() => /connects as Nintendo Switch/.test(p.notes()), 'no link there');
+      p.el('p-release').click(); p.hold('RF3'); p.el('p-unplug').click();
+      await until(() => p.el('p-kind').value === 'dinput', 'over DInput');
+      await C.sleep(60); same(p.prompt(), '', 'the hold from plugging in opens no prompt');
+      p.done();
+    });
+    /* --- keyboard profiles --- */
+    const keyboard = async kind => {
+      const p = await page(); await p.try(kind);
+      p.tap(p.el('profiles'), 'Keyboard'); await C.sleep(60);
+      p.type = (code, key = code) => { p.key(key, { code }); (p.doc.activeElement || p.doc.body).dispatchEvent(new p.frame.contentWindow.KeyboardEvent('keyup', { key, code, bubbles: true, cancelable: true })); };
+      return p;
+    };
+    test('Keyboard profile: pick a button, press a key', async () => {
+      const p = await keyboard();
+      p.cap('LF4').click();
+      yes(/^LF4.*Types L.Shift now/.test(p.prompt()), p.prompt());
+      p.type('Space', ' '); same([p.prompt(), p.label('LF4')], ['', 'Space']);
+      p.cap('LF4').click(); p.type('ShiftLeft', 'Shift'); same(p.label('LF4'), 'L\u00a0Shift'.replace('\u00a0', ' '), 'Shift counts when it is let go');
+      p.cap('LF3').click(); p.key('Shift', { code: 'ShiftLeft' }); p.type('KeyZ', 'Z'); same(p.label('LF3'), 'Z', 'and Shift with a letter is the letter');
+      p.cap('LF2').click(); p.key('Escape', { code: 'Escape' }); same([p.prompt(), p.label('LF2')], ['', 'S'], 'Esc still cancels');
+      p.cap('LF2').click(); p.tap(p.el('prompt'), 'Esc'); p.tap(p.el('prompt'), 'Have it on both'); same(p.label('LF2'), 'Esc', 'so Esc itself is in the list');
+      p.cap('LF2').click(); p.tap(p.el('prompt'), 'Back to standard (S)'); same(p.label('LF2'), 'S');
+      p.cap('LF2').click(); p.tap(p.el('prompt'), 'Turn it off'); same(p.label('LF2'), 'Off');
+      p.done();
+    });
+    test('A key that is taken can be swapped, moved or shared', async () => {
+      const p = await keyboard(), ask = () => { p.cap('LF4').click(); p.type('KeyA', 'a'); };
+      ask(); yes(/^A is on LF3 now/.test(p.prompt()), p.prompt());
+      p.tap(p.el('prompt'), 'Swap'); same([p.label('LF4'), p.label('LF3')], ['A', 'L Shift']);
+      p.el('undo').click(); ask(); p.tap(p.el('prompt'), 'Move'); same([p.label('LF4'), p.label('LF3')], ['A', 'Off']);
+      p.el('undo').click(); ask(); p.tap(p.el('prompt'), 'Have it on both'); same([p.label('LF4'), p.label('LF3')], ['A', 'A']);
+      p.done();
+    });
+    test('Changing the keys of a copy leaves the original alone', async () => {
+      const p = await keyboard();
+      p.el('duplicate').click(); await enter(p, 'Keys B');
+      p.cap('LF4').click(); p.type('Space', ' ');
+      same(p.label('LF4'), 'Space');
+      p.tap(p.el('tabs'), 'Keyboard'); same(p.label('LF4'), 'L Shift');
+      p.done();
+    });
+    test('Keys the controller types itself never answer the question', async () => {
+      const p = await keyboard('dinput');
+      await until(() => /in use/.test(p.doc.querySelector('#tabs [aria-pressed=true]').textContent), 'the keyboard profile runs');
+      let typed = 0; p.doc.addEventListener('keydown', e => { if (e.code === 'KeyK') typed++; }, true);
+      await p.press('RF3'); // types K
+      yes(typed === 1 && /^RF3.*Types K now/.test(p.prompt()), `${typed} ${p.prompt()}`);
+      yes(/Let go of the controller button first/.test(p.prompt()), 'says to let go');
+      p.type('KeyG', 'g'); await C.sleep(100);
+      yes(p.prompt(), 'nothing counts while a controller button is down');
+      p.cap('LF4').click(); p.hold('RF1'); await C.sleep(150); // types H, with the prompt for another button open
+      same([p.label('LF4'), /^LF4/.test(p.prompt())], ['L Shift', true]);
+      await p.letGo(); await C.sleep(150);
+      p.type('KeyG', 'g');
+      await until(() => p.label('LF4') === 'G', 'a key from the real keyboard counts');
+      p.done();
+    });
+    test('The controller\'s own Esc and Shift do not close the prompt or answer it', async () => {
+      const p = await keyboard('dinput');
+      await until(() => /in use/.test(p.doc.querySelector('#tabs [aria-pressed=true]').textContent), 'the keyboard profile runs');
+      for (const [name, now] of [['MB1', 'Esc'], ['LF4', 'L Shift'], ['RT4', '↑']]) {
+        await p.press(name); await C.sleep(150);
+        yes(p.prompt().startsWith(name) && p.prompt().includes(`Types ${now} now`), `${name}, held: ${p.prompt()}`);
+        await p.letGo(); await C.sleep(150);
+        yes(p.prompt().startsWith(name), `${name}, let go: ${p.prompt()}`); same(p.label(name), now);
+        p.key('Escape', { code: 'Escape' }); await until(() => !p.prompt(), 'Esc on the real keyboard still cancels');
+      }
+      p.done();
+    });
+    test('A controller that types Enter does not click what has the focus', async () => {
+      const p = await keyboard('dinput');
+      p.cap('RF4').click(); p.tap(p.el('prompt'), 'Enter');
+      await until(() => p.el('state').textContent === 'Unsaved, running on the controller', 'running');
+      p.el('delete').focus(); p.el('m-test').click();
+      p.hold('RF4'); await C.sleep(150); await p.letGo(); await C.sleep(150);
+      same(tabs(p).length, 7, 'nothing was deleted');
+      p.el('delete').focus(); p.key('Enter', { code: 'Enter' });
+      await until(() => tabs(p).length === 6, 'Enter on the real keyboard still works');
+      p.done();
+    });
+    test('Every control has a name, and nothing is wider than a phone', async () => {
+      const p = await page(); p.frame.style.width = '360px'; await p.try();
+      p.tap(p.el('tabs'), 'Keyboard'); p.el('v-more').click(); yes(p.el('pairs').querySelector('.tip') && p.doc.documentElement.scrollWidth <= 360, 'the toggles fit too'); p.tap(p.el('tabs'), 'Melee');
+      for (const c of p.doc.querySelectorAll('button, select, input')) {
+        yes(c.getAttribute('aria-label') || c.textContent.trim() || c.labels?.length || c.title, `a name for ${c.outerHTML.slice(0, 80)}`);
+      }
+      for (const tab of ['v-more', 'v-holds', 'v-buttons']) { p.el(tab).click(); yes(p.doc.documentElement.scrollWidth <= 360, `no sideways scroll in ${tab} (${p.doc.documentElement.scrollWidth})`); }
+      const asks = { 'new profile': () => p.el('new').click(), 'its name': () => p.tap(p.el('prompt'), 'Melee'), 'a profile hold': () => { p.el('v-holds').click(); line(p, 'profile-holds', 'Melee').click(); }, 'a plug-in rule': () => { p.key('Escape'); line(p, 'rules', 'DInput').click(); }, 'a plug-in hold': () => p.el('rule-add').click(),
+        'what it does': () => { p.cap('RF4').click(); p.tap(p.el('prompt'), 'Use this hold'); }, 'a key': () => { p.el('v-buttons').click(); p.tap(p.el('tabs'), 'Keyboard'); p.cap('RF3').click(); } };
+      for (const [what, ask] of Object.entries(asks)) {
+        ask();
+        const q = p.el('prompt'), box = q.getBoundingClientRect();
+        yes(!q.hidden && q.scrollWidth <= q.clientWidth && box.left >= 0 && box.right <= 360 && box.top >= 0, `${what} fits`);
+        for (const c of q.querySelectorAll('button, input')) yes(c.getAttribute('aria-label') || c.getAttribute('aria-labelledby') || c.textContent.trim(), `a name for ${c.outerHTML.slice(0, 80)}`);
+      }
+      p.done();
+    });
+    test('The page asks for nothing from the network', () => {
+      const doc = new DOMParser().parseFromString(source, 'text/html');
+      for (const e of doc.querySelectorAll('[src], link[href]')) yes(/^data:/.test(e.getAttribute('src') || e.getAttribute('href')), e.outerHTML.slice(0, 80));
+      yes(/default-src 'none'/.test(doc.querySelector('meta[http-equiv]').content), 'and is not allowed to');
+    });
+  });
+
+  return async () => { for (const s of live) await s.disconnect(); };
+}
+
+/* --- run --- */
+async function run(source) {
+  const core = new DOMParser().parseFromString(source, 'text/html').getElementById('core').textContent;
+  const Core = new Function(`${core}\nreturn Core;`)();
+  const cleanUp = define(Core, source);
+  const only = new URLSearchParams(location.search).get('only'); // ?only=word runs matching tests
+  const sum = document.getElementById('sum');
+  let passed = 0, failed = 0;
+  const began = performance.now();
+  for (const { name, tests } of groups) {
+    const chosen = tests.filter(t => !only || `${name} ${t.title}`.toLowerCase().includes(only.toLowerCase()));
+    if (!chosen.length) continue;
+    const ul = document.createElement('ul'), h2 = document.createElement('h2');
+    h2.textContent = name;
+    document.getElementById('out').append(h2, ul);
+    for (const { title, run: body } of chosen) {
+      const li = document.createElement('li');
+      sum.textContent = `Running: ${title}`;
+      try { await body(); passed++; li.textContent = title; } catch (e) {
+        failed++; li.className = 'bad'; li.textContent = title;
+        const pre = document.createElement('pre'); pre.textContent = e.stack?.includes(e.message) ? e.stack : `${e.message}\n${e.stack}`; li.append(pre);
+        document.querySelectorAll('iframe').forEach(f => f.remove());
+      }
+      ul.append(li);
+    }
+  }
+  await cleanUp();
+  sum.textContent = `${failed ? `${failed} failed, ` : 'All good: '}${passed} passed, in ${((performance.now() - began) / 1000).toFixed(1)} s`;
+  sum.className = failed ? 'bad' : 'good';
+  document.title = `${failed ? 'FAILED' : 'Passed'}: remapper tests`;
+}
+addEventListener('message', e => {
+  if (!e.data?.remapperSource) return;
+  document.getElementById('loader')?.remove();
+  run(e.data.remapperSource).catch(err => { document.getElementById('sum').textContent = `The tests could not run: ${err.stack}`; });
+}, { once: true });
+const loader = document.createElement('iframe');
+loader.id = 'loader';
+loader.src = 'index.html#source';
+document.body.append(loader);
+setTimeout(() => { if (document.getElementById('loader')) document.getElementById('sum').textContent = 'index.html did not load. It must be in the same folder as this file.'; }, 5000);
+</script>
+</body>
+</html>

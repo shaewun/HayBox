@@ -11,6 +11,19 @@ void CustomControllerMode::SetConfig(
     GameModeConfig &config,
     const CustomModeConfig &custom_mode_config
 ) {
+#ifndef __AVR__
+    static_assert(
+        sizeof(_modifier_button_masks) / sizeof(uint64_t) ==
+            sizeof(CustomModeConfig::modifiers) / sizeof(AnalogModifier),
+        "Every modifier needs a mask"
+    );
+    static_assert(
+        sizeof(_button_combo_mappings_masks) / sizeof(uint64_t) ==
+            sizeof(CustomModeConfig::button_combo_mappings) / sizeof(ButtonComboMapping),
+        "Every button combo needs a mask"
+    );
+#endif
+
     InputMode::SetConfig(config);
     _custom_mode_config = &custom_mode_config;
     for (size_t i = 0; i < custom_mode_config.modifiers_count; i++) {

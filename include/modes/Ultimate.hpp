@@ -10,6 +10,7 @@ class Ultimate : public ControllerMode {
 
   private:
     void UpdateDigitalOutputs(const InputState &inputs, OutputState &outputs);
+    void HandleDpadButtons(InputState &inputs, OutputState &outputs);
     void UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs);
 };
 

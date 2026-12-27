@@ -1,5 +1,7 @@
 #include "modes/ProjectM.hpp"
 
+#include "modes/dpad_buttons.hpp"
+
 #define ANALOG_STICK_MIN 28
 #define ANALOG_STICK_NEUTRAL 128
 #define ANALOG_STICK_MAX 228
@@ -53,6 +55,10 @@ void ProjectM::UpdateDigitalOutputs(const InputState &inputs, OutputState &outpu
         outputs.dpadLeft = true;
     if (inputs.mb2)
         outputs.dpadRight = true;
+}
+
+void ProjectM::HandleDpadButtons(InputState &inputs, OutputState &outputs) {
+    dpad_buttons::handle(inputs, outputs);
 }
 
 void ProjectM::UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) {

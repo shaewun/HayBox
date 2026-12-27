@@ -12,8 +12,11 @@ void ControllerMode::UpdateOutputs(const InputState &inputs, OutputState &output
     HandleRemap(inputs, remapped_inputs);
     HandleSocd(remapped_inputs);
     UpdateDigitalOutputs(remapped_inputs, outputs);
+    HandleDpadButtons(remapped_inputs, outputs);
     UpdateAnalogOutputs(remapped_inputs, outputs);
 }
+
+void ControllerMode::HandleDpadButtons(InputState &inputs, OutputState &outputs) {}
 
 void ControllerMode::ResetDirections() {
     directions = {

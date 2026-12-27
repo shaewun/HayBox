@@ -17,7 +17,8 @@ class CustomControllerMode : public ControllerMode {
 
   private:
     const CustomModeConfig *_custom_mode_config;
-    uint64_t _modifier_button_masks[10];
+    // Must have room for as many entries as CustomModeConfig allows.
+    uint64_t _modifier_button_masks[20];
     uint64_t _button_combo_mappings_masks[5];
     uint64_t _buttons_to_ignore = 0;
     uint64_t _filtered_buttons = 0;

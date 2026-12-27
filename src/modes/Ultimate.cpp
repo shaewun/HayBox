@@ -1,6 +1,8 @@
 /* Ultimate profile by Taker */
 #include "modes/Ultimate.hpp"
 
+#include "modes/dpad_buttons.hpp"
+
 #define ANALOG_STICK_MIN 28
 #define ANALOG_STICK_NEUTRAL 128
 #define ANALOG_STICK_MAX 228
@@ -27,6 +29,10 @@ void Ultimate::UpdateDigitalOutputs(const InputState &inputs, OutputState &outpu
         outputs.dpadLeft = inputs.rt3;
         outputs.dpadRight = inputs.rt5;
     }
+}
+
+void Ultimate::HandleDpadButtons(InputState &inputs, OutputState &outputs) {
+    dpad_buttons::handle(inputs, outputs);
 }
 
 void Ultimate::UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) {

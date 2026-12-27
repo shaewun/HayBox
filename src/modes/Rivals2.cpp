@@ -1,5 +1,7 @@
 #include "modes/Rivals2.hpp"
 
+#include "modes/dpad_buttons.hpp"
+
 #define ANALOG_STICK_MIN 0
 #define ANALOG_STICK_NEUTRAL 128
 #define ANALOG_STICK_MAX 255
@@ -39,6 +41,10 @@ void Rivals2::UpdateDigitalOutputs(const InputState &inputs, OutputState &output
         outputs.dpadLeft = inputs.rt3;
         outputs.dpadRight = inputs.rt5;
     }
+}
+
+void Rivals2::HandleDpadButtons(InputState &inputs, OutputState &outputs) {
+    dpad_buttons::handle(inputs, outputs);
 }
 
 void Rivals2::UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) {

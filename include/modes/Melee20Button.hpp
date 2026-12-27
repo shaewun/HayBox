@@ -13,6 +13,7 @@ class Melee20Button : public ControllerMode {
 
   protected:
     void UpdateDigitalOutputs(const InputState &inputs, OutputState &outputs);
+    void HandleDpadButtons(InputState &inputs, OutputState &outputs);
     void UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs);
 
   private:

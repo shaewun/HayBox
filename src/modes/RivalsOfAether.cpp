@@ -1,5 +1,7 @@
 #include "modes/RivalsOfAether.hpp"
 
+#include "modes/dpad_buttons.hpp"
+
 #define ANALOG_STICK_MIN 28
 #define ANALOG_STICK_NEUTRAL 128
 #define ANALOG_STICK_MAX 228
@@ -35,6 +37,10 @@ void RivalsOfAether::UpdateDigitalOutputs(const InputState &inputs, OutputState 
         outputs.dpadLeft = inputs.rt3;
         outputs.dpadRight = inputs.rt5;
     }
+}
+
+void RivalsOfAether::HandleDpadButtons(InputState &inputs, OutputState &outputs) {
+    dpad_buttons::handle(inputs, outputs);
 }
 
 void RivalsOfAether::UpdateAnalogOutputs(const InputState &inputs, OutputState &outputs) {

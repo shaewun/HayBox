@@ -1,14 +1,15 @@
 #include "comms/backend_init.hpp"
 
-#include "comms/B0XXInputViewer.hpp"
 #include "comms/ConfiguratorBackend.hpp"
 #include "comms/DInputBackend.hpp"
 #include "comms/GamecubeBackend.hpp"
 #include "comms/N64Backend.hpp"
 #include "comms/NesBackend.hpp"
 #include "comms/NintendoSwitchBackend.hpp"
+#include "comms/SerialLinkBackend.hpp"
 #include "comms/SnesBackend.hpp"
 #include "comms/XInputBackend.hpp"
+#include "config_defaults.hpp"
 #include "core/CommunicationBackend.hpp"
 #include "core/mode_selection.hpp"
 #include "core/pinout.hpp"
@@ -46,7 +47,8 @@ size_t initialize_backends(
     if (backend_config.backend_id == COMMS_BACKEND_UNSPECIFIED) {
         /* Must check default USB backend here and initialize it before console detection, so that
          * we can respond correctly to device descriptor requests from host. */
-        CommunicationBackendConfig usb_backend_config;
+        // The getter leaves this alone if the config names a USB backend that does not exist.
+        CommunicationBackendConfig usb_backend_config = CommunicationBackendConfig_init_zero;
         get_usb_backend_config(usb_backend_config, config);
         init_primary_backend(
             primary_backend,
@@ -175,8 +177,13 @@ void init_primary_backend(
         default:
             delete primary_backend;
             Serial.begin(115200);
-            primary_backend =
-                new ConfiguratorBackend(inputs, input_sources, input_source_count, config, Serial);
+            primary_backend = new ConfiguratorBackend(
+                inputs,
+                input_sources,
+                input_source_count,
+                config,
+                default_config
+            );
     }
 }
 
@@ -192,14 +199,23 @@ size_t init_secondary_backends(
 ) {
     size_t backend_count = 0;
 
-    switch (backend_id) {
+    // The primary backend can differ from backend_id, because init_primary_backend() keeps the USB
+    // backend that already exists. Ask the real one, so that two links never share the serial port.
+    switch (primary_backend->BackendId()) {
         case COMMS_BACKEND_DINPUT:
-        case COMMS_BACKEND_XINPUT:
+        case COMMS_BACKEND_XINPUT: {
+            SerialLinkBackend *link = new SerialLinkBackend(
+                inputs,
+                input_sources,
+                input_source_count,
+                config,
+                default_config
+            );
             backend_count = 2;
-            backends = new CommunicationBackend *[backend_count] {
-                primary_backend, new B0XXInputViewer(inputs, input_sources, input_source_count)
-            };
+            backends = new CommunicationBackend *[backend_count] { primary_backend, link };
+            link->AttachBackends(backends, backend_count);
             break;
+        }
         default:
             backend_count = 1;
             backends = new CommunicationBackend *[backend_count] { primary_backend };

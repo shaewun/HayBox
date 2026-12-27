@@ -22,6 +22,10 @@ CommunicationBackendId DInputBackend::BackendId() {
     return COMMS_BACKEND_DINPUT;
 }
 
+bool DInputBackend::ReadyToSend() {
+    return _gamepad.ready();
+}
+
 void DInputBackend::SendReport() {
     ScanInputs(InputScanSpeed::SLOW);
     ScanInputs(InputScanSpeed::MEDIUM);

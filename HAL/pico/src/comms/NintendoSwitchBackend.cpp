@@ -6,6 +6,7 @@
 
 #include <Adafruit_TinyUSB.h>
 #include <TUCompositeHID.hpp>
+#include <UsbLock.hpp>
 
 // clang-format off
 
@@ -152,6 +153,7 @@ void NintendoSwitchBackend::SendReport() {
     _report.hat =
         GetHatPosition(_outputs.dpadLeft, _outputs.dpadRight, _outputs.dpadDown, _outputs.dpadUp);
 
+    UsbLock lock;
     TUCompositeHID::_usb_hid.sendReport(_report_id, &_report, sizeof(switch_gamepad_report_t));
 }
 

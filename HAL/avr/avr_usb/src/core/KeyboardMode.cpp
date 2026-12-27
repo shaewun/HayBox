@@ -15,7 +15,7 @@ void KeyboardMode::SendReport(const InputState &inputs) {
     InputState remapped_inputs = inputs;
     HandleRemap(inputs, remapped_inputs);
     HandleSocd(remapped_inputs);
-    UpdateKeys(inputs);
+    UpdateKeys(remapped_inputs);
     _keyboard.sendReport();
 }
 

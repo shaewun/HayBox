@@ -23,6 +23,8 @@ SOFTWARE.
 *************************************************************************/
 #include "TUGamepad.hpp"
 
+#include "UsbLock.hpp"
+
 #include <Adafruit_TinyUSB.h>
 #include <Arduino.h>
 #include <TUCompositeHID.hpp>
@@ -91,6 +93,7 @@ bool TUGamepad::ready() {
 };
 
 bool TUGamepad::sendState() {
+    UsbLock lock;
     return TUCompositeHID::_usb_hid.sendReport(_report_id, &_report, sizeof(gamepad_report_t));
 }
 

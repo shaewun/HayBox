@@ -62,3 +62,7 @@ void CommunicationBackend::SetGameMode(InputMode *gamemode) {
 InputMode *CommunicationBackend::CurrentGameMode() {
     return _gamemode;
 }
+
+bool CommunicationBackend::ReadyToSend() {
+    return true;
+}

@@ -12,6 +12,7 @@ class DInputBackend : public CommunicationBackend {
     DInputBackend(InputState &inputs, InputSource **input_sources, size_t input_source_count);
     ~DInputBackend();
     CommunicationBackendId BackendId();
+    bool ReadyToSend();
     void SendReport();
 
   private:

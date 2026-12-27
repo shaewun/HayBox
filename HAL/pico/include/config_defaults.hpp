@@ -6,7 +6,8 @@
 
 // clang-format off
 
-const Config default_config = {
+// "inline" so that every file that uses this shares one copy in flash.
+inline constexpr Config default_config = {
     .game_mode_configs_count = 7,
     .game_mode_configs = {
     GameModeConfig {
@@ -55,9 +56,14 @@ const Config default_config = {
                 SocdPair { .button_dir1 = BTN_LF3, .button_dir2 = BTN_LF1, .socd_type = SOCD_NEUTRAL },
                 SocdPair { .button_dir1 = BTN_LF2, .button_dir2 = BTN_LT1, .socd_type = SOCD_NEUTRAL },
             },
-            .button_remapping_count = 1,
+            .button_remapping_count = 6,
             .button_remapping = {
-                ButtonRemap { .physical_button = BTN_RT4, .activates = BTN_LT1 },
+                ButtonRemap { .physical_button = BTN_LT3, .activates = BTN_RT2 }, // Home
+                ButtonRemap { .physical_button = BTN_RT1, .activates = BTN_LT1 }, // Up
+                ButtonRemap { .physical_button = BTN_RT2, .activates = BTN_RT3 }, // Select
+                ButtonRemap { .physical_button = BTN_RT3, .activates = BTN_UNSPECIFIED },
+                ButtonRemap { .physical_button = BTN_RT4, .activates = BTN_UNSPECIFIED },
+                ButtonRemap { .physical_button = BTN_RT5, .activates = BTN_UNSPECIFIED },
             },
             .activation_binding_count = 3,
             .activation_binding = { BTN_LT1, BTN_MB1, BTN_LF1 },
@@ -126,6 +132,7 @@ const Config default_config = {
         CommunicationBackendConfig {
             .backend_id = COMMS_BACKEND_N64,
             .default_mode_config = 1,
+            .activation_binding_count = 1,
             .activation_binding = { BTN_RT3 },
         },
         CommunicationBackendConfig {
@@ -150,39 +157,43 @@ const Config default_config = {
     .keyboard_modes = {
         KeyboardModeConfig {
             0,
-            22,
+            23,
             {
-                { BTN_LF4, HID_KEY_A },
-                { BTN_LF3, HID_KEY_B },
-                { BTN_LF2, HID_KEY_C },
+                { BTN_LF4, HID_KEY_SHIFT_LEFT },
+                { BTN_LF3, HID_KEY_A },
+                { BTN_LF2, HID_KEY_S },
                 { BTN_LF1, HID_KEY_D },
-                { BTN_LT1, HID_KEY_E },
-                { BTN_LT2, HID_KEY_F },
+                { BTN_LT1, HID_KEY_W },
+                { BTN_LT2, HID_KEY_0 },
+                { BTN_LT3, HID_KEY_PERIOD },
                 { BTN_MB3, HID_KEY_G },
-                { BTN_MB1, HID_KEY_H },
+                { BTN_MB1, HID_KEY_ESCAPE },
                 { BTN_MB2, HID_KEY_I },
-                { BTN_RF5, HID_KEY_J },
-                { BTN_RF6, HID_KEY_K },
-                { BTN_RF7, HID_KEY_L },
-                { BTN_RF8, HID_KEY_M },
-                { BTN_RF1, HID_KEY_N },
-                { BTN_RF2, HID_KEY_O },
-                { BTN_RF3, HID_KEY_P },
-                { BTN_RF4, HID_KEY_Q },
-                { BTN_RT4, HID_KEY_R },
-                { BTN_RT3, HID_KEY_S },
-                { BTN_RT5, HID_KEY_T },
-                { BTN_RT1, HID_KEY_U },
-                { BTN_RT2, HID_KEY_V },
+                { BTN_RF5, HID_KEY_U },
+                { BTN_RF6, HID_KEY_I },
+                { BTN_RF7, HID_KEY_O },
+                { BTN_RF8, HID_KEY_P },
+                { BTN_RF1, HID_KEY_H },
+                { BTN_RF2, HID_KEY_J },
+                { BTN_RF3, HID_KEY_K },
+                { BTN_RF4, HID_KEY_L },
+                { BTN_RT4, HID_KEY_ARROW_UP },
+                { BTN_RT3, HID_KEY_ARROW_LEFT },
+                { BTN_RT5, HID_KEY_ARROW_RIGHT },
+                { BTN_RT1, HID_KEY_V },
+                { BTN_RT2, HID_KEY_ARROW_DOWN },
             },
         },
     },
     .default_backend_config = 1,
     .default_usb_backend_config = 1,
+    // Without the has_ flags, these options are left out when the config is saved.
+    .has_melee_options = true,
     .melee_options = {
         .crouch_walk_os = false,
         .disable_ledgedash_socd_override = false,
     },
+    .has_project_m_options = true,
     .project_m_options = {
         .true_z_press = true,
         .disable_ledgedash_socd_override = false,

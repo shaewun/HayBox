@@ -12,6 +12,15 @@ GameModeConfig *InputMode::GetConfig() {
 
 void InputMode::SetConfig(GameModeConfig &config) {
     _config = &config;
+
+    // Everything worked out from the previous config has to go, even if the new config is at the
+    // same address. SOCD state is stored by position, so it could belong to another pair now.
+    for (socd::SocdState &socd_state : _socd_states) {
+        socd_state = socd::SocdState();
+    }
+#ifndef __AVR__
+    _remap_table.Build(config.button_remapping, config.button_remapping_count);
+#endif
 }
 
 void InputMode::HandleSocd(InputState &inputs) {
@@ -54,33 +63,21 @@ void InputMode::HandleSocd(InputState &inputs) {
     }
 }
 
-void InputMode::HandleRemap(const InputState &original_inputs, InputState &remapped_inputs) {
+uint64_t InputMode::RemapButtons(uint64_t physical_buttons) const {
+#ifdef __AVR__
     if (_config == nullptr) {
-        return;
+        return physical_buttons;
     }
-    remapped_inputs.buttons = 0;
+    return remap_by_list(
+        physical_buttons,
+        _config->button_remapping,
+        _config->button_remapping_count
+    );
+#else
+    return _remap_table.Apply(physical_buttons);
+#endif
+}
 
-    // Keep track of which buttons have been remapped so that we can prevent macro remapping.
-    uint64_t physical_buttons_already_remapped = 0;
-    for (size_t i = 0; i < _config->button_remapping_count; i++) {
-        const ButtonRemap &remapping = _config->button_remapping[i];
-        // If this physical button was already remapped to something else, ignore this remapping.
-        // This is to prevent creating macro behaviour through remapping.
-        if (get_button(physical_buttons_already_remapped, remapping.physical_button)) {
-            continue;
-        }
-
-        // Either use the value of the physical button, or if the physical button is not pressed,
-        // but the target button has another physical button remapped to it, and is considered to be
-        // pressed, leave it as pressed.
-        bool should_be_pressed = get_button(original_inputs.buttons, remapping.physical_button) ||
-                                 get_button(remapped_inputs.buttons, remapping.activates);
-        set_button(remapped_inputs.buttons, remapping.activates, should_be_pressed);
-
-        // Track which buttons have been remapped.
-        set_button(physical_buttons_already_remapped, remapping.physical_button, true);
-    }
-
-    // Copy over original button states for buttons that were not remapped.
-    remapped_inputs.buttons |= original_inputs.buttons & ~physical_buttons_already_remapped;
+void InputMode::HandleRemap(const InputState &original_inputs, InputState &remapped_inputs) {
+    remapped_inputs.buttons = RemapButtons(original_inputs.buttons);
 }

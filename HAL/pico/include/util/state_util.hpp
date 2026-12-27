@@ -26,6 +26,10 @@ inline bool get_button(const uint64_t &buttons, Button button_index) {
 inline uint64_t make_button_mask(const Button *buttons, size_t buttons_count) {
     uint64_t button_mask = 0;
     for (size_t j = 0; j < buttons_count; j++) {
+        // An empty slot has no bit, and shifting by -1 is undefined.
+        if (buttons[j] == BTN_UNSPECIFIED) {
+            continue;
+        }
         button_mask |= (1ULL << (buttons[j] - 1));
     }
     return button_mask;

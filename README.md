@@ -1,3 +1,36 @@
+# HayBox for the Schism, with a button remapper
+
+This is a fork of [HayBox](https://github.com/JonnyHaystack/HayBox) for the [Schism](https://github.com/RVZNLLC/Schism) controller. It adds a remapper that lives on the controller itself. Hold LT2 while plugging in, open the drive that appears, and change any button. There is nothing to install and no website.
+
+**Have a Schism? Start with the [install guide](docs/INSTALL-SCHISM.md).**
+
+![The remapper showing the Schism's buttons](docs/images/schism-remapper.png)
+
+What you can do with it:
+
+- Press a button on the controller and pick what it should do, then try it before you save
+- Make, copy and rename profiles, including keyboard profiles where you pick every key
+- Choose which buttons to hold to switch profile, or to hold while plugging in
+- Choose the default USB mode and the profile it starts in
+- Choose what happens when opposite directions are pressed together (SOCD)
+- Back up your setup to a file and restore it
+
+It needs a computer with Chrome or Edge. The firmware here has only been tried on one Schism. The page also has drawings for the B0XX, GCCMX and HTangl, but nobody has tried it on those yet.
+
+This fork also fixes several firmware problems on the Schism, such as right hand buttons failing at the Pico's full clock speed.
+
+| More | |
+|---|---|
+| [Install guide](docs/INSTALL-SCHISM.md) | Flashing a Schism and opening the remapper |
+| [Remapper page](remapper/README.md) | How the page works, and how to change it |
+| [Protocol](docs/PROTOCOL.md) | How the page and the firmware talk to each other |
+
+To build the Schism firmware yourself, run `pio run -e schism`, or follow [building from source](#building-from-source). Run the firmware tests with `test/run.sh` on Linux or WSL, and the page tests by opening `remapper/tests.html` in Chrome or Edge.
+
+Everything below is HayBox's own documentation, with a few notes about the Schism.
+
+---
+
 # HayBox
 
 HayBox is a modular, cross-platform firmware for digital or mixed analog/digital controllers, primarily targeted at [B0XX](https://b0xx.com)-style controllers.
@@ -106,7 +139,7 @@ After that:
 7. Click **Build** (in the bottom left) and make sure everything compiles without
   errors
 8. This next step differs depending on the microcontroller used in your controller.
-    - **For Pico-based controllers**: hold the bootsel button while plugging it in (or RT2 (C-Down) if you already have HayBox installed) and then drag and drop the file `HayBox/.pio/build/<environment>/firmware.uf2` onto the RPI-RP2 drive that comes up.
+    - **For Pico-based controllers**: hold the bootsel button while plugging it in (or RT2 (C-Down) if you already have HayBox installed, or LT3 on the Schism) and then drag and drop the file `HayBox/.pio/build/<environment>/firmware.uf2` onto the RPI-RP2 drive that comes up.
     - **For Arduino-based controllers**: Plug in your controller via USB and click **Upload** (next to the Build button)
 
 #### Building using GitHub Codespaces
@@ -135,7 +168,9 @@ To enter config mode (Pico-based devices only), hold MB1 (Start) on plugin.
 
 #### Pico bootsel mode
 
-To reboot Pico-based controllers into bootsel mode, hold RT2 (C-Down) on plugin.
+To reboot Pico-based controllers into bootsel mode, hold RT2 (C-Down) on plugin. On the Schism, hold LT3 instead.
+
+On the Schism, holding only LT2 on plugin also shows a small read-only drive with the [remapper page](remapper/README.md) on it. See the [install guide](docs/INSTALL-SCHISM.md).
 
 #### Brook board passthrough mode
 
@@ -516,3 +551,5 @@ See also the list of [contributors](https://github.com/JonnyHaystack/HayBox/cont
 ## License
 
 This project is licensed under the GNU GPL Version 3 - see the [LICENSE](LICENSE) file for details
+
+This fork, including the remapper, is under the same licence.

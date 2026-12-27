@@ -24,6 +24,11 @@ class CommunicationBackend {
     virtual void SetGameMode(InputMode *gamemode);
     virtual InputMode *CurrentGameMode();
 
+    /**
+     * @brief Whether SendReport() can send right away, rather than waiting for the host to collect
+     * the previous report.
+     */
+    virtual bool ReadyToSend();
     virtual void SendReport() = 0;
 
   protected:

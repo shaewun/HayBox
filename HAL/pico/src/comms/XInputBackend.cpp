@@ -4,6 +4,7 @@
 #include "core/state.hpp"
 
 #include <Adafruit_USBD_XInput.hpp>
+#include <UsbLock.hpp>
 
 XInputBackend::XInputBackend(
     InputState &inputs,
@@ -21,6 +22,10 @@ XInputBackend::XInputBackend(
 
 CommunicationBackendId XInputBackend::BackendId() {
     return COMMS_BACKEND_XINPUT;
+}
+
+bool XInputBackend::ReadyToSend() {
+    return _xinput.ready();
 }
 
 void XInputBackend::SendReport() {
@@ -59,5 +64,6 @@ void XInputBackend::SendReport() {
     _report.rx = (_outputs.rightStickX - 128) * 65535 / 255 + 128;
     _report.ry = (_outputs.rightStickY - 128) * 65535 / 255 + 128;
 
+    UsbLock lock;
     _xinput.sendReport(&_report);
 }

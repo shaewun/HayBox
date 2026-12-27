@@ -22,10 +22,15 @@ void CustomKeyboardMode::UpdateKeys(const InputState &inputs) {
 
     const ButtonToKeycodeMapping *keymap = _keyboard_config->buttons_to_keycodes;
     size_t key_count = _keyboard_config->buttons_to_keycodes_count;
-    for (size_t i = 0; i < key_count; i++) {
-        if (keymap[i].button == BTN_UNSPECIFIED) {
-            continue;
+
+    // Several buttons can share a key, which is held while any of them is. So release keys first, and
+    // then press the held ones. This all goes into one report, so the host sees no release.
+    for (uint8_t pressed = 0; pressed <= 1; pressed++) {
+        for (size_t i = 0; i < key_count; i++) {
+            if (keymap[i].button != BTN_UNSPECIFIED &&
+                get_button(inputs.buttons, keymap[i].button) == pressed) {
+                Press(keymap[i].keycode, pressed);
+            }
         }
-        Press(keymap[i].keycode, get_button(inputs.buttons, keymap[i].button));
     }
 }
